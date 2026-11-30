@@ -76,7 +76,9 @@ RERUN_STEPS = ['exclude', 'molid', 'chainid', 'residueid']
 STEP_OUTPUTS = {
     'download': ['raw_bank', 'clean_bank', 'logs/download.log'],
     'exclude': ['excluded_structures.txt', 'logs/exclude.log', 'logs/excluded_files.txt'],
-    'molid': ['clustering_storage', 'input_file.txt', 'updated_input_file.txt', 'standard_MolID_bank', 'logs/molid.log'],
+    'molid': ['clustering_storage', 'input_file.txt', 'updated_input_file.txt', 'conflicting_entity_types.txt',
+              'polymer_nonpolymer_collisions.txt', 'per_file_entity_chain_differences.txt', 'standard_MolID_bank',
+              'logs/molid.log'],
     'chainid': ['standard_ChainID_bank', 'logs/chainid.log'],
     'residueid': ['residue_alignments', 'standard_ResidueID_bank', 'logs/residueid.log'],
 }
@@ -369,6 +371,9 @@ def run_molid(source_dir, target_dir, projdir, seqfile, input_file=None, exclude
     3 (enter it), 5 (continue: resolve and accept the concatenations, save track changes)
     and 6 (finalize). With input_file, that file is entered instead of the generated one
     (clustering still runs, as in the script, and clustering_storage/ is kept).
+    If polymer and non-polymer chains share a chain ID (only possible with a custom input file),
+    the resolver asks whether to accept that; the answer here is yes, as for all the other
+    concatenations, and the resolver lists them in polymer_nonpolymer_collisions.txt.
     The files of source_dir named in exclude (file names) are left out.
     """
     from CIFcurator import cifcuratormolidcifutils as molidutils
@@ -388,10 +393,13 @@ def run_molid(source_dir, target_dir, projdir, seqfile, input_file=None, exclude
     molIDConversion_list = molidutils.uniquelist_to_conversionlist(unique_molID_occur_map)
     MolID_to_files_map = molidutils.CreateMasterUniqueMolIDMapWithFileName(master_molID_class_list)
 
+    next_label = 0  # first chain label the resolver may give to non-polymers, as in the script
     if input_file is None:
         print('Generating the input file from the MMseqs2 clusters (menu option 4)')
-        cifcluster.generate_chain_assignments(molIDConversion_list, master_molID_class_list, cluster_pdbchids,
-                                              outlier_case_entries, projdir)
+        current_label = cifcluster.generate_chain_assignments(molIDConversion_list, master_molID_class_list,
+                                                              cluster_pdbchids, outlier_case_entries, projdir)
+        if current_label is not None:
+            next_label = current_label
         input_file = os.path.join(projdir, 'input_file.txt')
     print('Entering the input file {0} (menu option 3)'.format(input_file))
     user_molID_chID_map = molidutils.read_input_file(input_file)
@@ -411,8 +419,17 @@ def run_molid(source_dir, target_dir, projdir, seqfile, input_file=None, exclude
     master_molID_class_list = molidutils.update_masterlist(master_molID_class_list, molIDConversion_list)
     if molidutils.problem_counter(master_molID_class_list) != 0:
         print('Resolving polymer chain concatenations (menu option 5)')
-        master_molID_class_list = cifcluster.resolve_polymeric_chain_concatenations(
-            master_molID_class_list, os.path.join(projdir, 'updated_input_file.txt'))
+        def answer_yes(prompt):
+            print(prompt + 'y (the server accepts all concatenations)')
+            return 'y'
+        cifcluster.input = answer_yes  # the resolver's only question (y/n); there is no one to ask
+        try:
+            master_molID_class_list, returned_to_menu = cifcluster.resolve_polymeric_chain_concatenations(
+                master_molID_class_list, molIDConversion_list, projdir, next_label)
+        finally:
+            del cifcluster.input
+        if returned_to_menu:
+            sys.exit('ERROR: the polymer chain concatenations could not be resolved')
         for molID_class in master_molID_class_list:  # the same check as CIFcurator_MolID.py
             for ent_id, ent_type in molID_class.entity_type_map.items():
                 if ent_type == 'polymer':
