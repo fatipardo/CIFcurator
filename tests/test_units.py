@@ -1248,6 +1248,27 @@ class TestClustering(TempDirTestCase):
             conversions = molidutils.add_user_conversion(conversions)
         self.assertEqual(molidutils.check_complete(conversions), '1')
 
+    def test_regenerated_input_file_after_loading_it_is_unchanged(self):
+        # Copilot review (231f562): option 4 counted only the unassigned conversions, so after option 3 (or after
+        # "n" in the concatenation resolver) regenerating gave clustered polymers one chain and dropped water
+        self.sub_seqres()
+        structures = {'pdb_00009xyz+01.cif': {'TEST PROTEIN': ('polymer', 2), 'WATER': ('water', 3)}}
+        clusters = {'PDB_00009XYZ_A': {'PDB_00009XYZ_A'}}
+        generated = self.generate(structures, clusters)
+        self.assertEqual(generated, {'TEST PROTEIN': ['A', 'Ab'], 'WATER': ['B', 'B', 'B']})
+        # Option 3: load the generated file, every conversion is now complete
+        master = [molidutils.MolID('pdb_00009xyz+01.cif', {'1': 'polymer', '2': 'water'},
+                                   {'1': 'TEST PROTEIN', '2': 'WATER'}, {}, {}, {}, {})]
+        conversions = [molidutils.initial_MolIDConversion('TEST PROTEIN', 2),
+                       molidutils.initial_MolIDConversion('WATER', 3)]
+        with mock.patch('builtins.input', return_value=os.path.join(self.tmp, 'input_file.txt')):
+            conversions = molidutils.add_user_conversion(conversions)
+        self.assertEqual(molidutils.check_complete(conversions), '1')
+        # Option 4 again, confirming the overwrite
+        with mock.patch('builtins.input', return_value='y'), quiet():
+            cifcluster.generate_chain_assignments(conversions, master, clusters, {}, self.tmp)
+        self.assertEqual(molidutils.read_input_file(os.path.join(self.tmp, 'input_file.txt')), generated)
+
     def test_outlier_entity_gets_its_own_chain(self):
         self.sub_seqres()
         generated = self.generate(

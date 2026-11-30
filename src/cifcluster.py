@@ -1208,12 +1208,12 @@ def generate_chain_assignments(current_list, master_molID_class_list, cluster_pd
     nonpolymers = {}
 
     # Creating chain_entity_info = {ENTITY1 : 3} <- chain count
+    # All conversions are counted, also the ones already assigned (e.g. after option 3),
+    # so that regenerating the input file still lists every entity with all its chains
     for molIDConversion in current_list:
-        molIDConversion.check_for_completeness()
-        if not molIDConversion.complete:
-            chain_count = int(molIDConversion.occur)
-            entity_name = str(molIDConversion.molID)
-            chain_entity_info[entity_name] = chain_count
+        chain_count = int(molIDConversion.occur)
+        entity_name = str(molIDConversion.molID)
+        chain_entity_info[entity_name] = chain_count
 
     # Populating polymers{} and nonpolymers{}
     for i in master_molID_class_list:
