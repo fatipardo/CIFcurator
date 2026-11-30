@@ -675,6 +675,41 @@ class TestCsmDownload(TempDirTestCase):
         self.assertIn('Skipping MA_MABAKCEPC', out.getvalue())
 
 
+class TestCsmSequences(TempDirTestCase):
+    """NOV2026 (PR #240, 112d87d): the sequences of the downloaded models are added to seqres.txt for Step 3."""
+    def setUp(self):
+        super().setUp()
+        self.seqfile = self.write('seqres.txt', TestRetrieveSequencesMatching.SEQRES)
+        self.csm = self.write('raw_bank/AF-P99999-F1+01.cif', CSM_FILE)
+
+    def test_model_chains_appended(self):
+        pdbutils.append_csm_sequences_to_seqres([self.csm], self.seqfile)
+        with open(self.seqfile) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(''.join(line + '\n' for line in lines[:14]), TestRetrieveSequencesMatching.SEQRES)
+        # _entry.id, then the sequence of the modelled residues
+        self.assertEqual([line.split()[:3] for line in lines[14::2]],
+                         [['>AF-P99999-F1_A', 'mol:protein', 'length:2'], ['>AF-P99999-F1_B', 'mol:protein', 'length:3']])
+        self.assertEqual(lines[15::2], ['AG', 'SKW'])
+
+    def test_model_chains_appended_once(self):
+        pdbutils.append_csm_sequences_to_seqres([self.csm], self.seqfile)
+        with open(self.seqfile) as f:
+            first = f.read()
+        pdbutils.append_csm_sequences_to_seqres([self.csm], self.seqfile)
+        pdbutils.append_csm_sequences_to_seqres([], self.seqfile)
+        with open(self.seqfile) as f:
+            self.assertEqual(f.read(), first)
+
+    def test_models_are_not_searched_as_pdb_entries(self):
+        # Copilot review: a later keyword search that finds a model must not give 'not a PDB ID'
+        pdbutils.append_csm_sequences_to_seqres([self.csm], self.seqfile)
+        _, metadata = pdbutils.retrieve_sequence_from_PDB('TEST PROTEIN', mode='metadata', update=False,
+                                                          seqfile=self.seqfile)
+        self.assertIn('>AF-P99999-F1_A', [m.split()[0] for m in metadata])
+        self.assertRaises(ValueError, pdbutils.get_idset_from_metadata, metadata)
+
+
 class TestRunScript(TempDirTestCase):
     def test_interrupt_kills_script_and_its_children(self):
         # The script starts a long-running child, as the alignment scripts start MUSCLE.
@@ -1013,14 +1048,20 @@ class TestClustering(TempDirTestCase):
     def test_seqres_attributes(self):
         get = cifcluster.get_attributes_seqres
         self.assertEqual(get(self.seqres, 'PDBID_CHID')[:2], ['PDB_00009XYZ_A', 'PDB_00009XYZ_B'])
-        self.assertEqual(get(self.seqres, 'PDBID', cif='pdb_00009abc+01'), ['PDB_00009ABC', 'PDB_00009ABC'])
-        self.assertEqual(get(self.seqres, 'CHID', cif='pdb_00009abc'), ['A', 'R'])
-        self.assertEqual(get(self.seqres, 'MOL', cif='pdb_00009abc'), ['mol:protein', 'mol:na'])
-        self.assertEqual(get(self.seqres, 'SEQUENCE', cif='pdb_00009abc')[1], 'GGCGCUUAGCGCCAAAGGCGCUUA')
+        # NOV2026 (2ab5087): the filter, renamed user_pdbid, is the whole structure ID, in any case
+        self.assertEqual(get(self.seqres, 'PDBID', user_pdbid='pdb_00009abc'), ['PDB_00009ABC', 'PDB_00009ABC'])
+        self.assertEqual(get(self.seqres, 'CHID', user_pdbid='PDB_00009ABC'), ['A', 'R'])
+        self.assertEqual(get(self.seqres, 'MOL', user_pdbid='pdb_00009abc'), ['mol:protein', 'mol:na'])
+        self.assertEqual(get(self.seqres, 'SEQUENCE', user_pdbid='pdb_00009abc')[1], 'GGCGCUUAGCGCCAAAGGCGCUUA')
+
+    def test_seqres_headers_are_filtered(self):
+        # NOV2026 (5eafdfc): HEADER used to be appended before the filter, so it returned every structure
+        self.assertEqual(cifcluster.get_attributes_seqres(self.seqres, 'HEADER', user_pdbid='pdb_00009zzz'),
+                         ['>pdb_00009zzz_A mol:protein length:30  Same sequence as the test protein'])
 
     def test_entity_labels_match_the_cleaned_cif_files(self):
         # The entity names of the cleaned CIF files (see TestCleanCif) are the keys of the input file
-        labels = cifcluster.get_attributes_seqres(self.sub_seqres(), 'ENTITY_LABEL', cif='pdb_00009xyz')
+        labels = cifcluster.get_attributes_seqres(self.sub_seqres(), 'ENTITY_LABEL', user_pdbid='pdb_00009xyz')
         self.assertEqual(labels, ['TEST PROTEIN', 'OTHER TEST PROTEINS B CHAIN'])
 
     def test_sub_seqres_has_only_the_project_structures(self):
@@ -1052,6 +1093,58 @@ class TestClustering(TempDirTestCase):
         seqres_dict = cifcluster.entry_dict_seqres(self.sub_seqres())
         cifcluster.writing_cluster_FASTA(seqres_dict, {'PDB_00009XYZ_A': {'PDB_00009XYZ_A', 'PDB_00009ABC_A'}}, path)
         self.assertEqual(self.cluster_files(), ['1_PDB_00009XYZ_A_cluster.txt'])
+
+    def append_csm(self):
+        """Add the AlphaFold model of TestCleanCsmFile to seqres.txt, as Step 1 does (NOV2026, 112d87d)."""
+        path = self.write('clean_bank/AF-P99999-F1+01.cif', CSM_FILE)
+        pdbutils.append_csm_sequences_to_seqres([path], self.seqres)
+        return path
+
+    def test_computed_model_ids_in_seqres(self):
+        # Copilot review: '>AF-P99999-F1_A' raised IndexError (split on '_') or was dropped (12-character IDs)
+        self.append_csm()
+        get = cifcluster.get_attributes_seqres
+        self.assertEqual(get(self.seqres, 'PDBID_CHID')[-2:], ['AF-P99999-F1_A', 'AF-P99999-F1_B'])
+        self.assertEqual(get(self.seqres, 'CHID', user_pdbid='AF-P99999-F1'), ['A', 'B'])
+        self.assertEqual(get(self.seqres, 'SEQUENCE', user_pdbid='af-p99999-f1'), ['AG', 'SKW'])
+        self.assertEqual(sorted(cifcluster.entry_dict_seqres(self.seqres, ['AF-P99999-F1'])),
+                         ['AF-P99999-F1_A', 'AF-P99999-F1_B'])
+        ids = cifcluster.get_attributes_seqres(self.sub_seqres(['PDB_00009XYZ', 'AF-P99999-F1']), 'PDBID_CHID')
+        self.assertEqual(ids, ['PDB_00009XYZ_A', 'PDB_00009XYZ_B', 'AF-P99999-F1_A', 'AF-P99999-F1_B'])
+
+    def test_seqres_read_only_for_the_project_structures(self):
+        # Copilot review: the whole PDB SEQRES file (~410 MB) was kept in memory during clustering
+        entries = cifcluster.entry_dict_seqres(self.seqres, ['pdb_00009abc'])
+        self.assertEqual(sorted(entries), ['PDB_00009ABC_A', 'PDB_00009ABC_R'])
+        self.assertEqual(entries['PDB_00009ABC_R'][1], 'GGCGCUUAGCGCCAAAGGCGCUUA\n')
+        self.assertEqual(len(cifcluster.entry_dict_seqres(self.seqres)), 5)  # no list: every entry
+
+    def test_clustering_pipeline_includes_computed_models(self):
+        # Copilot review: a model downloaded in Step 1 followed by Step 3
+        csm = self.append_csm()
+        os.makedirs(os.path.join(self.tmp, 'cwd'))
+        with contextlib.chdir(os.path.join(self.tmp, 'cwd')), mock.patch.object(cifcluster, 'clustering'), quiet():
+            cifcluster.run_clustering_pipeline(['clean_bank/pdb_00009xyz+01.cif', csm], self.tmp, self.seqres)
+        protein = os.path.join(self.storage, 'PROTEIN_clustering_storage', 'PROTEIN_seqres.txt')
+        self.assertEqual(cifcluster.get_attributes_seqres(protein, 'PDBID_CHID'),
+                         ['PDB_00009XYZ_A', 'PDB_00009XYZ_B', 'AF-P99999-F1_A', 'AF-P99999-F1_B'])
+
+    def test_cluster_files_in_stable_order(self):
+        # Copilot review: the members are a set, so their order (and the labels of option 4) followed the hash seed
+        path = os.path.join(self.storage, 'PROTEIN_clustering_storage', 'cluster_files')
+        os.makedirs(path)
+        seqres_dict = cifcluster.entry_dict_seqres(self.sub_seqres())
+        cifcluster.writing_cluster_FASTA(seqres_dict, {'PDB_00009XYZ_B': {'PDB_00009XYZ_B'},
+                                                       'PDB_00009XYZ_A': {'PDB_00009XYZ_A', 'PDB_00009ABC_A'}}, path)
+        self.assertEqual(self.cluster_files(), ['1_PDB_00009XYZ_A_cluster.txt', '2_PDB_00009XYZ_B_cluster.txt'])
+        self.assertEqual(cifcluster.get_attributes_seqres(os.path.join(path, '1_PDB_00009XYZ_A_cluster.txt'),
+                                                          'PDBID_CHID'), ['PDB_00009ABC_A', 'PDB_00009XYZ_A'])
+
+    def test_labels(self):
+        # NOV2026 (2ab5087): get_label is module level, so option 5 continues the labels of option 4
+        self.assertEqual([cifcluster.get_label(n) for n in (0, 1, 25, 26, 27, 701, 702, 710, 711)],
+                         ['A', 'B', 'Z', 'AA', 'AB', 'ZZ', 'A1', 'A9', 'B1'])
+        self.assertRaises(ValueError, cifcluster.get_label, -1)
 
     def write_clusters(self, clusters):
         """Write clusters.tsv and the cluster files of the PROTEIN group, as clustering() does after MMseqs2."""
@@ -1109,7 +1202,8 @@ class TestClustering(TempDirTestCase):
             for entity, (_, copies) in entities.items():
                 occur[entity] = max(occur.get(entity, 0), copies)
         conversions = [molidutils.initial_MolIDConversion(e, n) for e, n in occur.items()]
-        cifcluster.generate_chain_assignments(conversions, master, clusters, outliers or {}, self.tmp)
+        self.label_index = cifcluster.generate_chain_assignments(conversions, master, clusters, outliers or {},
+                                                                 self.tmp)
         return molidutils.read_input_file(os.path.join(self.tmp, 'input_file.txt'))
 
     def test_generated_input_file(self):
@@ -1125,6 +1219,23 @@ class TestClustering(TempDirTestCase):
                                      'WATER': ['C', 'C', 'C']})
         with open(os.path.join(self.tmp, 'input_file.txt')) as f:
             self.assertEqual(f.readline(), 'OTHER TEST PROTEINS B CHAIN:B\n')
+
+    def test_generated_input_file_returns_the_next_label_index(self):
+        # NOV2026 (2ab5087): A and B are taken, so option 5 starts its fresh labels at C
+        self.test_generated_input_file()
+        self.assertEqual(self.label_index, 3)
+
+    def test_existing_input_file_overwritten_only_if_confirmed(self):
+        # Copilot review: option 4 replaced the user's input file without asking
+        self.sub_seqres()
+        structures = {'pdb_00009xyz+01.cif': {'TEST PROTEIN': ('polymer', 1)}}
+        clusters = {'PDB_00009XYZ_A': {'PDB_00009XYZ_A'}}
+        self.write('input_file.txt', 'TEST PROTEIN:Q\n')
+        for answer, expected, label_index in (('', ['Q'], None), ('n', ['Q'], None), ('y', ['A'], 1)):
+            with self.subTest(answer=answer), mock.patch('builtins.input', return_value=answer), quiet():
+                self.assertEqual(self.generate(structures, clusters), {'TEST PROTEIN': expected})
+                # None: CIFcurator_MolID.py keeps the label index it had
+                self.assertEqual(self.label_index, label_index)
 
     def test_generated_input_file_completes_the_conversion(self):
         self.sub_seqres()
@@ -1199,24 +1310,41 @@ class TestResolvePolymericChainConcatenations(unittest.TestCase):
     """
     TYPES = {'PROTEIN': 'polymer', 'OTHER PROTEIN': 'polymer', 'LIGAND': 'non-polymer'}
 
-    def resolve(self, chains):
+    def molid(self, chains, file_name='pdb_00009xyz+01.cif', types=None):
         """
-        Resolve one file whose chains are [(old chain, entity name, new chain)], in the order of the CIF.
-        Returns the MolID with the resolved {old chain: new chain}.
+        A file whose chains are [(old chain, entity name, new chain)], in the order of the CIF.
+        `types` replaces TYPES for this file.
         """
+        types = types or self.TYPES
         entities = list(dict.fromkeys(entity for _, entity, _ in chains))
-        types = {str(i + 1): self.TYPES[e] for i, e in enumerate(entities)}
+        type_map = {str(i + 1): types[e] for i, e in enumerate(entities)}
         names = {str(i + 1): e for i, e in enumerate(entities)}
         molid_chid = {e: [old for old, entity, _ in chains if entity == e] for e in entities}
-        molid = molidutils.MolID('pdb_00009xyz+01.cif', types, names, {old: new for old, _, new in chains},
+        molid = molidutils.MolID(file_name, type_map, names, {old: new for old, _, new in chains},
                                  molid_chid, {}, {})
         molid.check_for_concatenations()
-        with tempfile.TemporaryDirectory() as project_dir, quiet():
-            (resolved,), returned_to_menu = cifcluster.resolve_polymeric_chain_concatenations(
-                [molid], [], project_dir, 0)
-        self.assertFalse(returned_to_menu)
-        self.assertIs(resolved, molid)
         return molid
+
+    def resolve_files(self, molids, label_index=0):
+        """Run the resolver of option 5 in a project directory; returns the directory."""
+        project_dir = tempfile.mkdtemp(prefix='cifc_unit_')
+        self.addCleanup(shutil.rmtree, project_dir, ignore_errors=True)
+        with quiet():
+            resolved, returned_to_menu = cifcluster.resolve_polymeric_chain_concatenations(
+                molids, [], project_dir, label_index)
+        self.assertFalse(returned_to_menu)
+        self.assertEqual(resolved, molids)
+        return project_dir
+
+    def resolve(self, chains):
+        """Resolve one file (see molid). Returns the MolID with the resolved {old chain: new chain}."""
+        molid = self.molid(chains)
+        self.resolve_files([molid])
+        return molid
+
+    def read(self, project_dir, name):
+        with open(os.path.join(project_dir, name)) as f:
+            return f.read().splitlines()
 
     def assert_polymers_resolved(self, molid):
         """Each polymer chain has its own destination, no ligand has it, and option 5 can finalize."""
@@ -1277,6 +1405,92 @@ class TestResolvePolymericChainConcatenations(unittest.TestCase):
                               ('D', 'LIGAND', 'C')])
         self.assertEqual(molid.chID_newchID_map, {'A': 'A', 'B': 'B', 'C': 'C', 'D': 'C'})
         self.assert_polymers_resolved(molid)
+
+    def entity_in_two_types(self, label_index=0):
+        """PEPTIDE is a polymer (chain B) in the first file and a ligand in the second (chains C, D)."""
+        first = self.molid([('A', 'PROTEIN', 'A'), ('B', 'PEPTIDE', 'B'), ('C', 'PROTEIN', 'A')],
+                           file_name='pdb_00009xyz+01.cif', types={'PROTEIN': 'polymer', 'PEPTIDE': 'polymer'})
+        second = self.molid([('A', 'PROTEIN', 'A'), ('C', 'PEPTIDE', 'B'), ('D', 'PEPTIDE', 'B')],
+                            file_name='pdb_00009abc+01.cif', types={'PROTEIN': 'polymer', 'PEPTIDE': 'non-polymer'})
+        return first, second, self.resolve_files([first, second], label_index)
+
+    def test_entity_polymer_in_one_file_and_ligand_in_another(self):
+        # NOV2026 (2ab5087): the ligand copies get a fresh chain (A, B are taken in the second file), the polymer
+        # keeps its chain, and both files are logged
+        first, second, project_dir = self.entity_in_two_types()
+        self.assertEqual(first.chID_newchID_map, {'A': 'A', 'B': 'B', 'C': 'Ab'})
+        self.assertEqual(second.chID_newchID_map, {'A': 'A', 'C': 'C', 'D': 'C'})
+        self.assertEqual(self.read(project_dir, 'conflicting_entity_types.txt')[1:],
+                         ['structure_path,conflicting_entities', 'pdb_00009abc+01.cif,[PEPTIDE]',
+                          'pdb_00009xyz+01.cif,[PEPTIDE]'])
+        self.assertIn('pdb_00009abc+01.cif:PEPTIDE:[C, C]',
+                      self.read(project_dir, 'per_file_entity_chain_differences.txt'))
+
+    def test_fresh_ligand_chain_continues_the_labels_of_option_4(self):
+        # Option 4 returns the next label index (generate_chain_assignments), so the new chain is not one of its labels
+        _, second, _ = self.entity_in_two_types(label_index=5)
+        self.assertEqual(second.chID_newchID_map, {'A': 'A', 'C': 'F', 'D': 'F'})
+
+    def test_shorter_assignment_is_part_of_the_updated_input_file(self):
+        # Copilot review: [A] and [A, Ab] are both reproduced by PROTEIN:A,Ab, so they do not differ
+        first = self.molid([('A', 'PROTEIN', 'A')], file_name='pdb_00009xyz+01.cif')
+        second = self.molid([('A', 'PROTEIN', 'A'), ('B', 'PROTEIN', 'A')], file_name='pdb_00009abc+01.cif')
+        project_dir = self.resolve_files([first, second])
+        self.assertEqual(self.read(project_dir, 'updated_input_file.txt'), ['PROTEIN:A,Ab'])
+        self.assertFalse(os.path.exists(os.path.join(project_dir, 'per_file_entity_chain_differences.txt')))
+
+    def test_reordered_assignment_is_reported(self):
+        # Copilot review: same chains in another order give the same set, but not the same CIF
+        first = self.molid([('A', 'PROTEIN', 'A'), ('B', 'PROTEIN', 'Ab')], file_name='pdb_00009xyz+01.cif')
+        second = self.molid([('A', 'PROTEIN', 'Ab'), ('B', 'PROTEIN', 'A')], file_name='pdb_00009abc+01.cif')
+        project_dir = self.resolve_files([first, second])
+        self.assertEqual(self.read(project_dir, 'per_file_entity_chain_differences.txt')[2:],
+                         ['pdb_00009xyz+01.cif:PROTEIN:[A, Ab]', 'pdb_00009abc+01.cif:PROTEIN:[Ab, A]'])
+
+
+class TestInputFile(TempDirTestCase):
+    """NOV2026 (PR #240): option 3 enters an input file of entity name:chain IDs, and option 6 reports the mapping."""
+    def conversions(self, *files):
+        """Enter the input files with option 3, one after another."""
+        conversions = [molidutils.initial_MolIDConversion('TEST PROTEIN', 2)]
+        for text in files:
+            path = self.write('input_file.txt', text)
+            with mock.patch('builtins.input', return_value=path), quiet():
+                conversions = molidutils.add_user_conversion(conversions)
+        return conversions
+
+    def test_prohibited_characters(self):
+        # '_' would make Step 3 file names ambiguous (2dedf09)
+        for chains in ('A_1', 'A!', 'Ab?'):
+            with self.subTest(chains=chains), quiet():
+                self.assertEqual(molidutils.read_input_file(self.write('input_file.txt', 'TEST PROTEIN:' + chains)), {})
+
+    def test_file_with_prohibited_characters_changes_nothing(self):
+        # Copilot review: option 3 raised TypeError (None returned) and ended the session
+        (conversion,) = self.conversions('TEST PROTEIN:A,Ab\n', 'TEST PROTEIN:C_1,Cb\n')
+        self.assertEqual(conversion.chID_list, ['A', 'Ab'])
+        self.assertTrue(conversion.complete)
+
+    def test_reloaded_file_replaces_the_chains(self):
+        # NOV2026 (5eafdfc): the chains of the second file were appended, so those of the first one were used
+        (conversion,) = self.conversions('TEST PROTEIN:A,Ab\n', 'TEST PROTEIN:C,Cb\n')
+        self.assertEqual(conversion.chID_list, ['C', 'Cb'])
+
+    def tracking_report(self, new_chains):
+        old = [chr(ord('A') + i) for i in range(len(new_chains))]
+        molid = molidutils.MolID('clean_bank/pdb_00009xyz+01.cif', {'1': 'polymer'}, {'1': 'TEST PROTEIN'},
+                                 dict(zip(old, new_chains)), {'TEST PROTEIN': old}, {}, {})
+        with quiet():
+            molidutils.show_full_conversion_and_file_list_by_number_chains(
+                [molid], {'TEST PROTEIN': [molid.file_name]}, self.tmp)
+        with open(os.path.join(self.tmp, 'OldChainID_NewChainID_numbered_MolID_Files_Map.csv')) as f:
+            return f.read().splitlines()[1].split(':')[1]
+
+    def test_tracking_report_lists_distinct_chains(self):
+        # Copilot review: six copies A, Ab, ... Af were reported as 6xA
+        self.assertEqual(self.tracking_report(['A', 'Ab', 'Ac', 'Ad', 'Ae', 'Af']), 'A,Ab,Ac,Ad,Ae,Af')
+        self.assertEqual(self.tracking_report(['C'] * 6), '6xC')
+        self.assertEqual(self.tracking_report(['C'] * 5), 'C,C,C,C,C')
 
 
 class TestMolIDScriptHelp(unittest.TestCase):
@@ -1379,8 +1593,11 @@ class TestDownloadScript(TempDirTestCase):
         cmd, env = _support.script_command('CIFcurator_Download.py', args)
         return subprocess.run(cmd, cwd=self.tmp, env=env, capture_output=True, text=True, timeout=60)
 
-    def run_in_process(self, args):
-        """Run the script in this process, with every download mocked. Returns the mocks."""
+    def run_in_process(self, args, models=()):
+        """
+        Run the script in this process, with every download mocked; the CSM search finds `models` (AFIDs).
+        Returns the mocks.
+        """
         def fake_assemblies(pdbid, download_dir=None):
             # One assembly per entry, as the wwPDB beta archive serves it
             with open(os.path.join(download_dir, pdbid + '+01.cif'), 'w') as f:
@@ -1390,9 +1607,15 @@ class TestDownloadScript(TempDirTestCase):
             shutil.copy(self.seqfile, seqfile)
             return seqfile
 
+        def fake_csm(keyword, projdir=None, max_models=None):
+            for afid in models:
+                with open(os.path.join(projdir, 'raw_bank', afid + '+01.cif'), 'w') as f:
+                    f.write(CSM_FILE.replace('AF-P99999-F1', afid))
+            return list(models)
+
         with mock.patch.object(pdbutils, 'download_assemblies_from_id', side_effect=fake_assemblies) as dl, \
                 mock.patch.object(pdbutils, 'retrieve_seqfile', side_effect=fake_seqfile) as seq, \
-                mock.patch.object(pdbutils, 'download_csm_from_keyword', return_value=[]) as csm, \
+                mock.patch.object(pdbutils, 'download_csm_from_keyword', side_effect=fake_csm) as csm, \
                 mock.patch.object(sys, 'argv', [self.SCRIPT] + args), quiet():
             runpy.run_path(self.SCRIPT, run_name='__main__')
         return dl, seq, csm
@@ -1439,6 +1662,25 @@ class TestDownloadScript(TempDirTestCase):
         _, _, csm = self.run_in_process(['TEST PROTEIN', '--projdir', self.projdir, '--seqfile', self.seqfile,
                                          '--csm', 'true'])
         csm.assert_called_once_with('TEST PROTEIN', projdir=self.projdir, max_models=None)
+
+    def test_model_sequences_added_to_the_sequence_file(self):
+        # NOV2026 (PR #240, 112d87d): Step 3 clusters the models with the PDB chains
+        self.run_in_process(['TEST PROTEIN', '--projdir', self.projdir, '--seqfile', self.seqfile, '--csm', 'True'],
+                            models=['AF-P99999-F1'])
+        self.assertEqual(cifcluster.get_attributes_seqres(self.seqfile, 'PDBID_CHID')[-2:],
+                         ['AF-P99999-F1_A', 'AF-P99999-F1_B'])
+        self.assertTrue(os.path.isfile(os.path.join(self.projdir, 'clean_bank', 'AF-P99999-F1+01.cif')))
+
+    def test_models_in_the_sequence_file_are_not_downloaded_as_pdb_entries(self):
+        # Copilot review: a second download that finds the model of the first one stopped with 'not a PDB ID',
+        # with --csm True or False
+        pdbutils.append_csm_sequences_to_seqres([self.write('AF-P99999-F1+01.cif', CSM_FILE)], self.seqfile)
+        for csm in ('False', 'True'):
+            with self.subTest(csm=csm):
+                dl, _, _ = self.run_in_process(['TEST PROTEIN', '--projdir', self.projdir, '--seqfile', self.seqfile,
+                                                '--csm', csm])
+                self.assertEqual([c.args[0] for c in dl.call_args_list],
+                                 ['pdb_00001aaa', 'pdb_00002bbb', 'pdb_00003ccc'])
 
     def test_sequence_file_downloaded_when_missing_or_update(self):
         _, seq, _ = self.run_in_process(['TEST PROTEIN', '--projdir', self.projdir])

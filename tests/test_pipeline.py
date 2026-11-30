@@ -518,6 +518,7 @@ class TestDownloadScript(unittest.TestCase):
     """
     OCT2026: Step 1 as users run it, with CIFcurator_Download.py. The script downloads every entry that matches
     the keyword, so it uses a keyword with few entries instead of triosephosphate isomerase, and one CSM.
+    NOV2026 (PR #240): then Step 3 on the downloaded files, model included.
     """
     KEYWORD = 'subtilisin carlsberg'
     # Long-established entries; the total grows as the PDB grows
@@ -530,10 +531,26 @@ class TestDownloadScript(unittest.TestCase):
         cls.root = tempfile.mkdtemp(prefix='cifcurator_download_')
         cls.projdir = os.path.join(cls.root, 'proj')
         cls.log = os.path.join(cls.root, 'download.log')
+        # NOV2026 (112d87d): the script adds the sequences of the models to the sequence file, so it gets a copy
+        # of the cached one
+        cls.seqfile = os.path.join(cls.root, 'pdb_seqres.fasta')
+        shutil.copy(_support.seqres_file(), cls.seqfile)
         _support.run_script('CIFcurator_Download.py',
-                            [cls.KEYWORD, '--projdir', cls.projdir, '--seqfile', _support.seqres_file(),
+                            [cls.KEYWORD, '--projdir', cls.projdir, '--seqfile', cls.seqfile,
                              '--csm', 'True', '--max-models', '1'],
                             '', cwd=os.path.join(cls.root, 'cwd'), log_path=cls.log)
+        # Step 3: 4 = generate input file, 3 = enter it, 5 = continue, 6 = finalize. Copilot review: a model in
+        # the sequence file made the clustering raise IndexError before the menu opened.
+        cls.molid_bank = os.path.join(cls.projdir, 'standard_MolID_bank')
+        os.mkdir(cls.molid_bank)
+        cls.step3_error = None
+        try:
+            _support.run_script('CIFcurator_MolID.py',
+                                [os.path.join(cls.projdir, 'clean_bank'), cls.molid_bank, cls.projdir, cls.seqfile],
+                                '4\n3\n{0}\n5\n6\n'.format(os.path.join(cls.projdir, 'input_file.txt')),
+                                cwd=os.path.join(cls.root, 'cwd_step3'), log_path=os.path.join(cls.root, 'step3.log'))
+        except Exception as e:
+            cls.step3_error = e
 
     @classmethod
     def tearDownClass(cls):
@@ -560,6 +577,29 @@ class TestDownloadScript(unittest.TestCase):
         for name in self.names('clean_bank'):
             with self.subTest(structure=name):
                 self.assertEqual(_support.mmcif_problems(os.path.join(self.projdir, 'clean_bank', name + '.cif')), [])
+
+    def test_model_sequences_added_to_the_sequence_file(self):
+        (model,) = [n for n in self.names('raw_bank') if n.startswith('AF-')]
+        with open(self.seqfile) as f:
+            headers = [line.split()[0] for line in f if line.startswith('>AF-')]
+        self.assertEqual(headers, ['>' + model.split('+')[0] + '_A'])
+
+    def step3(self):
+        if self.step3_error is not None:
+            raise self.step3_error
+
+    def test_step3_clusters_the_model_with_the_pdb_chains(self):
+        self.step3()
+        with open(os.path.join(self.projdir, 'clustering_storage', 'sub_seqres.txt')) as f:
+            ids = {line[1:].split()[0].rsplit('_', 1)[0].lower() for line in f if line.startswith('>')}
+        self.assertEqual(ids, {n.split('+')[0].lower() for n in self.names('clean_bank')})
+
+    def test_step3_outputs(self):
+        self.step3()
+        self.assertEqual(self.names('standard_MolID_bank'), self.names('clean_bank'))
+        for name in self.names('standard_MolID_bank'):
+            with self.subTest(structure=name):
+                self.assertEqual(_support.mmcif_problems(os.path.join(self.molid_bank, name + '.cif')), [])
 
 
 if __name__ == '__main__':
