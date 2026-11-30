@@ -100,7 +100,7 @@ def mapping_sequences_count(file_path):
 
     return info_dict
 
-def get_attributes_seqres(file_path, attribute='PDBID_CHID', cif=None):
+def get_attributes_seqres(file_path, attribute='PDBID_CHID', user_pdbid=None):
     """
     Extracts specified attributes (e.g., PDB ID, chain ID, sequence, or entity label)
     from a SEQRES FASTA-like file.
@@ -119,7 +119,7 @@ def get_attributes_seqres(file_path, attribute='PDBID_CHID', cif=None):
             - 'HEADER'       : returns meta-data line
             - 'SEQUENCE'     : the sequence
 
-    cif(str, optional): A specific PDB ID to filter results. If provided, only entries with this PDB ID are included.
+    user_pdbid(str, optional): A specific PDB ID to filter results. If provided, only entries with this PDB ID are included.
 
     Returns
     -------
@@ -127,26 +127,26 @@ def get_attributes_seqres(file_path, attribute='PDBID_CHID', cif=None):
     """
     attribute_list = []
     attribute = attribute.upper()
-    pdb_id_filter = cif.upper()[:12] if cif else None
+    user_pdbid = user_pdbid.upper() if user_pdbid else None
 
-    # Had to add the encoding parameter due to an error that kept occuring when reading the file.
-    with open(file_path, 'r', encoding='latin-1') as seqres:
+    with open(file_path, 'r') as seqres:
         for i, line in enumerate(seqres):
 
             if i % 2 == 0:
-                if attribute == "HEADER":
-                    attribute_list.append(line.strip())
-
                 meta_data_parts = line.split()
-                pdb_id = meta_data_parts[0].split('_') # >PDB_0000100D_A -> [>PDB, 0000100D, A]
-                pdb_id = (pdb_id[0][1:] + "_" + pdb_id[1]).upper()# PDB_0000100D
+
+                pdb_id_chid_components = meta_data_parts[0].rsplit("_", 1) # >>pdb_0000100d_A -> ['>pdb_0000100d', 'A']
+                pdb_id = pdb_id_chid_components[0][1:].upper()# PDB_0000100D
                 mol_id = meta_data_parts[1].strip()
-                chid = meta_data_parts[0].split('_')[2]
+                chid = pdb_id_chid_components[1]
                 pdb_chid = pdb_id + '_' + chid
                 entity_name = ' '.join(meta_data_parts[3:]).replace("'", "").replace(":", "")
 
-                if pdb_id_filter and pdb_id != pdb_id_filter:
+                if user_pdbid and pdb_id != user_pdbid:
                     continue
+
+                elif attribute == "HEADER":
+                    attribute_list.append(line.strip())
 
                 elif attribute == 'ENTITY_LABEL':
                     attribute_list.append(entity_name)
@@ -166,13 +166,59 @@ def get_attributes_seqres(file_path, attribute='PDBID_CHID', cif=None):
             elif i % 2 == 1:
                 sequence = line.strip().upper()
 
-                if pdb_id_filter and pdb_id != pdb_id_filter:
+                if user_pdbid and pdb_id != user_pdbid:
                     continue
 
                 if attribute == 'SEQUENCE':
                     attribute_list.append(sequence)
 
     return attribute_list
+
+def get_label(n: int) -> str:
+    """
+    Generates a unique chain label based on a numerical index.
+
+    Labels are generated sequentially using uppercase letters (A-Z), followed
+    by combinations of uppercase letters (AA-ZZ). For indices beyond 701,
+    labels are generated using a combination of uppercase letters and numbers.
+
+    Parameters
+    ----------
+    n (int): Non-negative numerical index used to generate the chain label.
+             Each unique index corresponds to a different chain label.
+
+    Returns
+    -------
+    str: Generated chain label corresponding to the supplied numerical index.
+
+    Raises
+    ------
+    ValueError: If the supplied index is negative.
+    """
+    if n < 0:
+        raise ValueError("Input must be a non-negative integer.")
+
+    if n < 702:
+        result = []
+        n += 1
+        while n > 0:
+            n, remainder = divmod(n - 1, 26)
+            result.append(chr(65 + remainder))
+        return "".join(reversed(result))
+
+    # Phase 3: Past 702 -> Letter + Number system
+    idx = n - 702
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    max_per_letter = 9
+
+    letter_idx = idx // max_per_letter
+    num_idx = (idx % max_per_letter) + 1
+
+    letter = letters[letter_idx % 26]
+    cycle = (letter_idx // 26) + 1
+    if cycle > 1:
+        return f"{letter}{num_idx}{cycle}"
+    return f"{letter}{num_idx}"
 
 def get_combination(index):
     """
@@ -204,13 +250,16 @@ def get_combination(index):
 
     return result
 
-def entry_dict_seqres(seqres_file):
+def entry_dict_seqres(seqres_file, pdb_id_list=None):
     """
     Builds a dictionary from SEQRES, mapping each PDB ID and chain ID to its corresponding metadata line and sequence.
 
     Parameters
     ----------
     seqres_file(str): Path to the input seqres.txt file.
+
+    pdb_id_list(list, optional): List of PDB IDs to keep while reading. If None,
+                                 all entries in ``seqres_file`` are included.
 
     Returns
     -------
@@ -223,13 +272,17 @@ def entry_dict_seqres(seqres_file):
     - All metadata components except the chain ID are capitalized for consistency.
     """
     entry_dict = {}
+    allowed_ids = {pid.upper() for pid in pdb_id_list} if pdb_id_list is not None else None
     with open(seqres_file, 'r') as file:
         for meta_line, sequence_line in zip(file, file):
             # Here we capitalize everything in pdb_chid except for the chain id
-            pdbchid_label_fasta = meta_line.split()[0][1:]
+            pdbchid_label_fasta = meta_line.split()[0][1:].rsplit("_", 1)
 
-            pdb_id = pdbchid_label_fasta[:12].upper()
-            ch_id = pdbchid_label_fasta.split('_')[2]
+            pdb_id = pdbchid_label_fasta[0].upper()
+            if allowed_ids is not None and pdb_id not in allowed_ids:
+                continue
+
+            ch_id = pdbchid_label_fasta[1]
             pdb_chid = pdb_id + '_' + ch_id
 
             # We obtain all other components in our metaline (e.g mol, length, entity name)
@@ -318,18 +371,18 @@ def writing_cluster_FASTA(seqres_dict, cluster_dict, clusterFastaStoragePath):
         if filename.endswith('_cluster.txt'):
             os.remove(os.path.join(clusterFastaStoragePath, filename))
     cluster_num = 1
-    for key in cluster_dict:
+    for key in sorted(cluster_dict.keys()):
         with open(f'{clusterFastaStoragePath}/{cluster_num}_{key}_cluster.txt', 'w') as file:
-            entries_list = list(cluster_dict[key])
+            entries_list = sorted(cluster_dict[key])
             for entry in entries_list:
-                lines_to_write = seqres_dict[entry]
+                lines_to_write = seqres_dict.get(entry)
                 if lines_to_write:
                     file.writelines(lines_to_write)
                 else:
                     print(f'{entry} not in seqres.txt')
         cluster_num += 1
 
-def writing_entity_FASTA(clustering_directory, seqres_dict, PDB_ID_list):
+def writing_entity_FASTA(clustering_directory, seqres_dict, pdb_id_list):
     """
     Writes a FASTA file with entries from seqres_dict related to the PDB IDs of interest.
 
@@ -341,15 +394,15 @@ def writing_entity_FASTA(clustering_directory, seqres_dict, PDB_ID_list):
     seqres_dict(dict): A dictionary produced by 'entry_dict_seqres()' where:
             - Keys are strings in the format "PDBID_CHID" (e.g., "1ABC_A").
             - Values are lists containing: [metadata_line (str), sequence_line (str)].
-    PDB_ID_list(list): List of PDB IDs to filter and write out.
+    pdb_id_list(list): List of PDB IDs to filter and write out.
 
     Returns
     -------
     None
     """
     # seqres_dict dictionary of the big seqres
-    pdb_ids = set(PDB_ID_list)
-    matching_labels = [label for label in seqres_dict if label[:12] in pdb_ids]
+    pdb_ids = set(pdb_id_list)
+    matching_labels = [label for label in seqres_dict if label.rsplit("_", 1)[0] in pdb_ids]
     entityFasta = f'sub_seqres.txt'
     with open(f'{clustering_directory}/{entityFasta}', 'w') as file:
         for label in matching_labels:
@@ -495,19 +548,18 @@ def clustering(clusteringStorage, seqres_file):
 
     output_directory = f"{clusteringStorage}"
 
-    # MMseqs2 runs in output_directory, so it gets the sequence file relative to it: no full path in
-    # the output (on the CIFcurator server, the full path holds the job number)
-    seqres_from_output = os.path.relpath(seqres_file, output_directory)
-    print("entity_seqres:", os.path.basename(seqres_file))
+    print("cwd:", os.getcwd())
+    print("entity_seqres:", seqres_file)
+    print("absolute:", os.path.abspath(seqres_file))
     print("exists:", os.path.exists(seqres_file))
 
+    os.chdir(output_directory)
     try:
-        os.chdir(output_directory)
 
         # 1. Create DB
         print("Creating MMseqs2 database...")
         subprocess.run(
-            ["mmseqs", "createdb", seqres_from_output, db_prefix], check=True
+            ["mmseqs", "createdb", seqres_file, db_prefix], check=True
         )
 
         # 2. Cluster
@@ -607,7 +659,6 @@ def cluster_results_to_csv(clusteringStorage):
 
     cluster_df.to_csv(f"{clusteringStorage}/cluster_info(80).csv", index=False)
 
-# WE should be clustering the RNAs and DNAs seperately from the PROTEINS
 def processing_RNA_PROTEIN_cluster(clustering_directory, seqres_file):
     """
     Separates protein and RNA/DNA sequences from a SEQRES file and performs clustering for each group independently.
@@ -629,6 +680,9 @@ def processing_RNA_PROTEIN_cluster(clustering_directory, seqres_file):
     - Generates a PDB list file and a SEQRES file for each group if the corresponding files do not already exist.
     - Skips clustering for groups that contain no sequences.
     - Existing PDB list and SEQRES files are preserved and are not overwritten.
+
+    WHAT TO DO
+    Create some sort of mapping system which detects when an entity is conflicting types, and if it is, save it as struct1 : [ent, ent], struct2 : [ent, ent]
     """
     pdbIDs = get_attributes_seqres(seqres_file, attribute="PDBID")
     MOL = get_attributes_seqres(seqres_file, attribute="MOL")
@@ -694,31 +748,50 @@ def processing_RNA_PROTEIN_cluster(clustering_directory, seqres_file):
 
     print("\nRNA/DNA and protein clustering stages completed.")
 
-def resolve_polymeric_chain_concatenations(master_molID_class_list, output_path):
+def resolve_polymeric_chain_concatenations(master_molID_class_list, molIDConversion_list, project_dir, n):
     """
-    Filters polymer entities and processes their chain concatenations file by file,
-    renaming and updating their mapped chain IDs based on concatenation order.
+    Resolves polymeric chain concatenations file by file, checks for
+    polymer/non-polymer chain ID overlaps with user confirmation, and writes
+    updated mapping and diagnostic files.
 
     Parameters
     ----------
     master_molID_class_list (list): A list of MolID class objects representing
                                     entity and chain information across CIF files.
+    project_dir (str): Path to the project directory where ``updated_input_file.txt``
+                       and optional diagnostic logs (``polymer_nonpolymer_collisions.txt``
+                       and ``per_file_entity_chain_differences.txt``) are written.
 
     Returns
     -------
-    list
-        The updated master list of MolID class objects with modified chain ID mappings.
+    tuple of (list, bool)
+        - Updated ``master_molID_class_list`` with modified chain ID mappings.
+        - ``returned_to_menu`` flag (``True`` if the user declined overlapping
+          polymer/non-polymer concatenations and returned to the main menu,
+          ``False`` otherwise).
     """
-    # Finding the entities that are Polymers
-    polymers = {}
+    # 1. FINDING POLYMER AND NON-POLYMER ENTITIES
+    polymers = set()
+    nonpolymers = set()
+    chain_entity_info = {}
+
+    # Creating chain_entity_info = {ENTITY1 : 3} <- chain count
+    for molIDConversion in molIDConversion_list:
+        molIDConversion.check_for_completeness()
+        if not molIDConversion.complete:
+            chain_count = int(molIDConversion.occur)
+            entity_name = str(molIDConversion.molID)
+            chain_entity_info[entity_name] = chain_count
+
     for i in master_molID_class_list:
         for entid in i.entity_type_map:
             entity_name = i.entity_name_map[entid]
             entity_type = i.entity_type_map[entid]
 
-            if entity_type == 'polymer':
-                polymers[entity_name] = 'polymer'
+            if entity_type == 'polymer': polymers.add(entity_name)
+            else: nonpolymers.add(entity_name)
 
+    # 2. FINDING POLYMERIC CONCATENATIONS
     # Structure: file_dict[file_name] = list of tuples (new_chain, concat_idx, molID, chID)
     file_dict = defaultdict(list)
 
@@ -733,66 +806,219 @@ def resolve_polymeric_chain_concatenations(master_molID_class_list, output_path)
                         # Keep track of old chain (chID) or molID if needed for mapping
                         file_dict[file_name].append((curr_chain, concat_idx, molID, chID, molID_class))
 
-    if not file_dict: return master_molID_class_list # If the dictionary is empty, return
-    # Process and rename chains file by file
+    # 3. RE-NAMING POLYMERIC CHAINS AFFECTED BY CONCATENATION
     renamed_count = 0
-    for file_name in sorted(file_dict.keys()):
-        sorted_file_entries = sorted(file_dict[file_name], key=lambda x: (x[0], x[1]))
+    if file_dict:
+        for file_name in sorted(file_dict.keys()):
+            sorted_file_entries = sorted(file_dict[file_name], key=lambda x: (x[0], x[1]))
 
-        file_molID_objs = [m for m in master_molID_class_list if m.file_name == file_name]
-        used_chains = set()
-        for m in file_molID_objs:
-            used_chains.update(m.chID_newchID_map.values())
+            file_molID_objs = [m for m in master_molID_class_list if m.file_name == file_name]
+            used_chains = set()
+            for m in file_molID_objs:
+                used_chains.update(m.chID_newchID_map.values())
 
-        nonpolymer_destinations = {
-            m.chID_newchID_map[old]
-            for m in file_molID_objs
-            for entity, old_chains in m.molID_chID.items()
-            if entity not in polymers
-            for old in old_chains
-        }
+            nonpolymer_destinations = {
+                m.chID_newchID_map[old]
+                for m in file_molID_objs
+                for entity, old_chains in m.molID_chID.items()
+                if entity not in polymers
+                for old in old_chains
+            }
 
-        for curr_chain, concat_idx, molID, chID, molID_class in sorted_file_entries:
-            if int(concat_idx) == 1 and curr_chain not in nonpolymer_destinations:
-                new_chain = curr_chain
-            else:
-                suffix_idx = max(1, int(concat_idx) - 1)
-                new_chain = f"{curr_chain}{get_combination(suffix_idx)}"
-                while new_chain in used_chains:
-                    suffix_idx += 1
+            for curr_chain, concat_idx, molID, chID, molID_class in sorted_file_entries:
+                if int(concat_idx) == 1 and curr_chain not in nonpolymer_destinations:
+                    new_chain = curr_chain
+                else:
+                    suffix_idx = max(1, int(concat_idx) - 1)
                     new_chain = f"{curr_chain}{get_combination(suffix_idx)}"
+                    while new_chain in used_chains:
+                        suffix_idx += 1
+                        new_chain = f"{curr_chain}{get_combination(suffix_idx)}"
 
-            if new_chain != curr_chain:
-                renamed_count += 1
+                if new_chain != curr_chain:
+                    renamed_count += 1
 
-            used_chains.add(new_chain)
-            molID_class.chID_newchID_map[chID] = new_chain
+                used_chains.add(new_chain)
+                molID_class.chID_newchID_map[chID] = new_chain
 
-        for molID_class in file_molID_objs:
-            molID_class.check_for_concatenations()
+            for molID_class in file_molID_objs:
+                molID_class.check_for_concatenations()
 
-    # Writting updated input file if there are chain changes
-    if output_path:
-        max_chains_per_entity = {}
-        for molID_class in master_molID_class_list:
-            for ent_id, ent_name in molID_class.entity_name_map.items():
-                old_chains = molID_class.molID_chID.get(ent_name, [])
-                updated_chains = [molID_class.chID_newchID_map[ch] for ch in old_chains]
+        # 4. LOG CONFLICTING POLYMER / NON-POLYMER ENTITY TYPES (NON-INTRUSIVE)
+        conflicting_entities = polymers & nonpolymers
 
-                if ent_name not in max_chains_per_entity or len(updated_chains) > len(max_chains_per_entity[ent_name]):
-                    max_chains_per_entity[ent_name] = updated_chains
+        if conflicting_entities:
+            conflict_log_path = f"{project_dir}/conflicting_entity_types.txt"
+            structure_to_conflicts = defaultdict(list)
+            seen_pairs = set()
 
-        with open(output_path, "w") as out_f:
-            for ent_name in sorted(max_chains_per_entity.keys()):
-                chains_str = ",".join(max_chains_per_entity[ent_name])
-                out_f.write(f"{ent_name}:{chains_str}\n")
+            # Collect chain IDs already used per file so fresh labels don't collide
+            used_chains_by_file = defaultdict(set)
+            for m in master_molID_class_list:
+                used_chains_by_file[m.file_name].update(m.chID_newchID_map.values())
 
-        print(f"Resolved {renamed_count} polymeric chain collision(s) across {len(file_dict)} file(s). ")
-        print(f"Updated chain mapping saved to '{output_path}'.")
+            for molID_class in master_molID_class_list:
+                struct_path = molID_class.file_name
+                for ent_id, ent_name in molID_class.entity_name_map.items():
+                    if ent_name not in conflicting_entities:
+                        continue
 
-        print(f"Saved updated entity-to-chain mapping to '{output_path}'")
+                    pair = (struct_path, ent_name)
+                    if pair not in seen_pairs:
+                        seen_pairs.add(pair)
+                        structure_to_conflicts[struct_path].append(ent_name)
 
-    return master_molID_class_list
+                    # If this specific occurrence in the structure is non-polymer,
+                    # assign a fresh chain label across its chains in this structure
+                    if molID_class.entity_type_map.get(ent_id) != 'polymer':
+                        old_chains = molID_class.molID_chID.get(ent_name, [])
+                        if old_chains:
+                            label = get_label(n)
+                            n += 1
+                            while label in used_chains_by_file[struct_path]:
+                                label = get_label(n)
+                                n += 1
+
+                            for ch in old_chains:
+                                print(molID_class.chID_newchID_map[ch])
+                                molID_class.chID_newchID_map[ch] = label
+                                print(molID_class.chID_newchID_map[ch])
+                            used_chains_by_file[struct_path].add(label)
+
+            with open(conflict_log_path, "w") as log_f:
+                log_f.write(
+                    "The following structures contain entities with conflicting polymer and "
+                    "non-polymer classifications across the dataset:\n"
+                    "structure_path,conflicting_entities\n"
+                )
+                for struct_path in sorted(structure_to_conflicts.keys()):
+                    ents_str = ", ".join(structure_to_conflicts[struct_path])
+                    log_f.write(f"{struct_path},[{ents_str}]\n")
+
+            print(
+                f"WARNING: Detected {len(conflicting_entities)} entity name(s) with conflicting "
+                f"polymer/non-polymer types. Updated non-polymer chains in affected structures and "
+                f"logged details to '{conflict_log_path}'."
+            )
+
+    #5. FINDING POTENTIAL POLYMERIC AND NON-POLYMERIC CONCATENATIONS
+    # Note: this would only ever occur if the user enters their own input file
+    for molID_class in master_molID_class_list:
+        molID_class.check_for_concatenations()
+
+    polymer_chain_sources = defaultdict(list)
+    seen_polymer_sources = set()
+    for m in master_molID_class_list:
+        file_name = m.file_name
+        for entity, chains in m.molID_chID.items():
+            if entity in polymers:
+                for ch in chains:
+                    if ch in m.chID_newchID_map:
+                        dest_chain = m.chID_newchID_map[ch]
+                        key = (file_name, dest_chain, entity, ch)
+                        if key not in seen_polymer_sources:
+                            seen_polymer_sources.add(key)
+                            polymer_chain_sources[(file_name, dest_chain)].append((entity, ch))
+
+    overlaps = []
+    seen_overlaps = set()
+    for m in master_molID_class_list:
+        file_name = m.file_name
+        for entity, chains in m.molID_chID.items():
+            if entity not in polymers:
+                for ch in chains:
+                    dest_chain = m.chID_newchID_map.get(ch)
+                    if (file_name, dest_chain) in polymer_chain_sources:
+                        overlap_key = (file_name, entity, ch, dest_chain)
+                        if overlap_key not in seen_overlaps:
+                            seen_overlaps.add(overlap_key)
+                            overlaps.append(overlap_key)
+
+    # IF POLY AND NONPOLY CONCATENATIONS ARE FOUND, USERS CAN EITHER ACCEPT THEM OR GO BACK
+    if overlaps:  # IF there are concatenations between polymers and non-polymeris
+        concat_answer = input(
+            "WARNING: If you are using a custom input file, polymeric and "
+            "non-polymeric chains may share a chain ID and concatenate. "
+            "Would you like to accept this behavior?(y/n)\n"
+        ).lower().strip()
+        if concat_answer == "y":
+            collision_log_path = f"{project_dir}/polymer_nonpolymer_collisions.txt"
+            with open(collision_log_path, "w") as f:
+                f.write(
+                    "structure_path:polymeric_entity:polymeric_chain:nonpolymeric_entity:nonpolymeric_chain:shared_chain\n")
+                for file_name, entity, ch, dest_chain in overlaps:
+                    for poly_ent, poly_ch in polymer_chain_sources[(file_name, dest_chain)]:
+                        line = f"{file_name}:{poly_ent}:{poly_ch}:{entity}:{ch}:{dest_chain}\n"
+                        f.write(line)
+
+            print(
+                f"Logged potential polymer and non-polymer chain collisions to "
+                f"'{collision_log_path}' for your review.\n"
+            )
+
+        else:
+            print("Returning to the main menu...")
+            return master_molID_class_list, True
+
+    #6. WRITING INPUT FILE WITH UPDATED CHAINS (this is purely for keeping track of changes)
+    max_chains_per_entity = {}
+    duplicate_entities = []
+    entity_file_mappings = defaultdict(list)
+    seen_file_entity_map = set()
+
+    for molID_class in master_molID_class_list:
+        file_name = molID_class.file_name
+        for ent_id, ent_name in molID_class.entity_name_map.items():
+            old_chains = molID_class.molID_chID.get(ent_name, [])
+            updated_chains = [molID_class.chID_newchID_map[ch] for ch in old_chains]
+            if not updated_chains:
+                continue
+
+            entry_key = (ent_name, file_name, tuple(updated_chains))
+            if entry_key not in seen_file_entity_map:
+                seen_file_entity_map.add(entry_key)
+                entity_file_mappings[ent_name].append((file_name, updated_chains))
+
+            if ent_name in max_chains_per_entity:
+                duplicate_entities.append([ent_name])
+            if ent_name not in max_chains_per_entity or len(updated_chains) > len(max_chains_per_entity[ent_name]):
+                max_chains_per_entity[ent_name] = updated_chains
+
+    # Check if any entity has differing chain assignments across structures
+    differing_entities = {
+        ent_name: records
+        for ent_name, records in entity_file_mappings.items()
+        if any(chains != max_chains_per_entity[ent_name][:len(chains)] for _, chains in records)
+    }
+
+    with open(f"{project_dir}/updated_input_file.txt", "w") as out_f:
+        for ent_name in sorted(max_chains_per_entity.keys()):
+            chains_str = ",".join(max_chains_per_entity[ent_name])
+            out_f.write(f"{ent_name}:{chains_str}\n")
+
+    print(f"Resolved {renamed_count} polymeric chain collision(s) across {len(file_dict)} file(s). ")
+    print(f"Updated chain mapping saved to '{project_dir}/updated_input_file.txt'")
+
+
+    if differing_entities:
+        diff_log_path = f"{project_dir}/per_file_entity_chain_differences.txt"
+        with open(diff_log_path, "w") as diff_f:
+            diff_f.write(
+                "The following structures have differing chain assignments for the same entity "
+                "and could not all be represented in updated_input_file.txt:\n"
+                "structure_path,entity_name,chains\n"
+            )
+            for ent_name in sorted(differing_entities.keys()):
+                for file_name, chains in differing_entities[ent_name]:
+                    chains_formatted = ", ".join(chains)
+                    diff_f.write(f"{file_name}:{ent_name}:[{chains_formatted}]\n")
+
+        print(
+            f"WARNING: Found differing per-file chain assignments for {len(differing_entities)} "
+            f"entity(ies). Logged details to '{diff_log_path}'."
+        )
+
+    return master_molID_class_list, False
 
 def finding_problematic_cluster_results(clustering_directory):
     """
@@ -975,98 +1201,34 @@ def generate_chain_assignments(current_list, master_molID_class_list, cluster_pd
     None
     """
 
-    def get_label(n: int) -> str:
-        """
-        Generates a unique chain label based on a numerical index.
-
-        Labels are generated sequentially using uppercase letters (A-Z), followed
-        by combinations of uppercase letters (AA-ZZ). For indices beyond 701,
-        labels are generated using a combination of uppercase letters and numbers.
-
-        Parameters
-        ----------
-        n (int): Non-negative numerical index used to generate the chain label.
-                 Each unique index corresponds to a different chain label.
-
-        Returns
-        -------
-        str: Generated chain label corresponding to the supplied numerical index.
-
-        Raises
-        ------
-        ValueError: If the supplied index is negative.
-        """
-        if n < 0:
-            raise ValueError("Input must be a non-negative integer.")
-
-        if n < 702:
-            result = []
-            n += 1
-            while n > 0:
-                n, remainder = divmod(n - 1, 26)
-                result.append(chr(65 + remainder))
-            return "".join(reversed(result))
-
-        # Phase 3: Past 702 -> Letter + Number system
-        idx = n - 702
-        letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-        max_per_letter = 9
-
-        letter_idx = idx // max_per_letter
-        num_idx = (idx % max_per_letter) + 1
-
-        letter = letters[letter_idx % 26]
-        cycle = (letter_idx // 26) + 1
-        if cycle > 1:
-            return f"{letter}{num_idx}{cycle}"
-        return f"{letter}{num_idx}"
-
     # 1. INITIALIZATION & DATA EXTRACTION
     clustering_directory = f"{project_dir}/clustering_storage/"
-    entity_type_structure = {}
     chain_entity_info = {}
     polymers = {}
     nonpolymers = {}
-    conflict_type = []
-    # I basically just do nothing about the conflicts
+
+    # Creating chain_entity_info = {ENTITY1 : 3} <- chain count
+    # All conversions are counted, also the ones already assigned (e.g. after option 3),
+    # so that regenerating the input file still lists every entity with all its chains
     for molIDConversion in current_list:
-        molIDConversion.check_for_completeness()
-        if not molIDConversion.complete:
-            chain_count = int(molIDConversion.occur)
-            entity_name = str(molIDConversion.molID)
-            chain_entity_info[entity_name] = chain_count
+        chain_count = int(molIDConversion.occur)
+        entity_name = str(molIDConversion.molID)
+        chain_entity_info[entity_name] = chain_count
 
+    # Populating polymers{} and nonpolymers{}
     for i in master_molID_class_list:
-        polymer_entity = set()
-        non_polymer_entity = set()
-        structure = os.path.basename(i.file_name)
-
         for entid in i.entity_type_map:
             entity_name = i.entity_name_map[entid]
             entity_type = i.entity_type_map[entid]
-            if entity_type == 'polymer':
-                polymer_entity.add(entity_name)
-                if entity_name in nonpolymers:
-                    conflict_type.append(entity_name)
-                else:
-                    polymers[entity_name] = 'polymer'
-            else:
-                non_polymer_entity.add(entity_name)
-                if entity_name in polymers:
-                    conflict_type.append(entity_name)
-                else:
-                    nonpolymers[entity_name] = 'nonpolymer'
 
-        entity_type_structure[structure] = {
-            'polymer': polymer_entity,
-            'nonpolymer': non_polymer_entity
-        }
+            if entity_type == 'polymer': polymers[entity_name] = 'polymer'
+            else: nonpolymers[entity_name] = 'nonpolymer'
 
     # 2. SEQUENCE & CLUSTER MAPPINGS
     pdbchid = get_attributes_seqres(f"{clustering_directory}/sub_seqres.txt", attribute='PDBID_CHID')
     entity_names = get_attributes_seqres(f"{clustering_directory}/sub_seqres.txt", attribute='ENTITY_LABEL')
 
-    pdb_entry_to_entity = dict(zip(pdbchid, entity_names))
+    pdb_entry_to_entity = dict(zip(pdbchid, entity_names)) # pdbid_chid : ent1
 
     # 3. CHAIN LABEL ASSIGNMENT (based on clustering)
     n = 0
@@ -1076,93 +1238,108 @@ def generate_chain_assignments(current_list, master_molID_class_list, cluster_pd
     for rep, mem_list in cluster_pdbchids.items():
 
         non_outlier_members = [mem for mem in mem_list if mem not in outlier_case_entries]
+
         if non_outlier_members:
             cluster_label = get_label(n)
+            # This is the chain that will represent the entire cluster group
 
             for mem in non_outlier_members:
                 chain_labels[mem] = cluster_label
+                # We assign each cluster member with that chain
 
-            n += 1  # Increment once per cluster
+            n += 1  # After we are done with the cluster, we
+                    # increment to change chain label for the next cluster
 
     # 3b. Assign labels to unique outlier entities
-    # Tracks the chain label assigned to each entity
-    entity_chain_labels = {}
+    entity_chain_labels = {} # ENT1 : chain
+    for pass_type in ("polymer", "nonpolymer"):
+        for entry, entities in outlier_case_entries.items(): # {PDB_CHID : [ENT1, ENT2]}
+            for entity in entities:
+                is_polymer = entity in polymers
+                if (pass_type == "polymer" and not is_polymer) or (
+                        pass_type == "nonpolymer" and is_polymer
+                ):
+                    continue
 
-    for entry, entities in outlier_case_entries.items():
+                # Assign a new label only if this entity has not been encountered
+                if entity not in entity_chain_labels:
+                    entity_chain_labels[entity] = get_label(n)
+                    n += 1
 
-        for entity in entities:
+                # Reuse the entity's existing label for every PDB chain ID
+                if entry not in chain_labels:
+                    chain_labels[entry] = entity_chain_labels[entity] # pdb_chid : chain
 
-            # Assign a new label only if this entity has not been encountered
-            if entity not in entity_chain_labels:
-                entity_chain_labels[entity] = get_label(n)
-                n += 1
-
-            # Reuse the entity's existing label for every PDB chain ID
-            if entry not in chain_labels:
-                chain_labels[entry] = entity_chain_labels[entity]
-
-
-    #get_combination
     final_chain_set = {}
 
-    # 4. Build the final entity-to-chains mapping safely
-    # We group chains by entity name using the cluster labels we generated
-    entity_to_assigned_chains = {}
-
-    # First, collect non-outlier entity assignments
+    # 4. BUILDING FINAL ENTITY-TO-CHAINS MAPPING
+    entity_to_assigned_chains = {} # ENT1 : chain
     for entry, chain in chain_labels.items():
 
+        # Working with the entries that aren't outliers
         if entry not in outlier_case_entries and entry in pdb_entry_to_entity:
             entity_name = pdb_entry_to_entity[entry]
+            entity_to_assigned_chains.setdefault(entity_name, chain)
 
-            if entity_name not in conflict_type:
-                entity_to_assigned_chains.setdefault(entity_name, chain)
-
-    # Then, collect outlier entity assignments directly
-    # This ensures that multiple entities associated with outliers
-    # are not lost when constructing the final mapping.
+    # Now we work with the outliers
     for entity, chain in entity_chain_labels.items():
+        entity_to_assigned_chains.setdefault(entity, chain)
 
-        if entity not in conflict_type:
-            entity_to_assigned_chains.setdefault(entity, chain)
+    # Splitting the full chain assignment by polymer and nonpolymers to
+    # ensure that polymers get assigned the chains first
 
-    # We need to add some sort of case where if the chains get concatenated, we then do the old code
+    # We're building the full polymer chain assignments -> polymer_ent : [A, Ab..]
     for entity_name, base_chain in entity_to_assigned_chains.items():
-        count = chain_entity_info.get(entity_name, 1)
         if entity_name in polymers:
+            count = chain_entity_info.get(entity_name, 1)
             final_chain_set[entity_name] = [
                 f"{base_chain}{get_combination(i)}"
                 for i in range(count)
             ]
-        else:
+
+    # We're building the non-polymer chain assignments -> nonpolymer_ent : [A, A..]
+    for entity_name, base_chain in entity_to_assigned_chains.items():
+        if entity_name not in polymers:
+            count = chain_entity_info.get(entity_name, 1)
             final_chain_set[entity_name] = [base_chain] * count
 
+
     # 5. Fallback for any unclustered entities (polymers and non-polymers)
-    all_entities = {**polymers, **nonpolymers}
-    for entity_name in all_entities:
+    for entity_name in polymers:
         if entity_name not in final_chain_set and entity_name in chain_entity_info:
             count = chain_entity_info[entity_name]
             label = get_label(n)
             n += 1
+            final_chain_set[entity_name] = [
+                f"{label}{get_combination(i)}"
+                for i in range(count)
+            ]
 
-            if entity_name in polymers:
-                final_chain_set[entity_name] = [
-                    f"{label}{get_combination(i)}"
-                    for i in range(count)
-                ]
-            else:
-                final_chain_set[entity_name] = [label] * count
+    for entity_name in nonpolymers:
+        if entity_name not in final_chain_set and entity_name in chain_entity_info:
+            count = chain_entity_info[entity_name]
+            label = get_label(n)
+            n += 1
+            final_chain_set[entity_name] = [label] * count
 
-    final_chain_set = dict(sorted(final_chain_set.items()))
-    
+    final_chain_set = dict(sorted(final_chain_set.items())) #Sorting by entity name
+
     # 6. FILE WRITING
     output_file_path = f"{project_dir}/input_file.txt"
+    if os.path.exists(output_file_path):
+        overwrite = input(f"{output_file_path} already exists. Overwrite it? (y/N): ").strip().lower()
+        if overwrite not in ('y', 'yes'):
+            print(f"Kept existing mapping at {output_file_path}")
+            return
+
     with open(output_file_path, "w") as f:
         for key, val_list in final_chain_set.items():
             joined_values = ",".join(val_list)
             f.write(f"{key}:{joined_values}\n")
 
     print(f"\nWritten input file to {project_dir}/input_file.txt\n")
+
+    return n
 
 def run_clustering_pipeline(filelist, project_dir, seqres_file):
     """
@@ -1199,15 +1376,17 @@ def run_clustering_pipeline(filelist, project_dir, seqres_file):
     except FileExistsError:
         print(f"Directory '{clustering_directory}' already exists.")
 
-    seqres_dict = entry_dict_seqres(seqres_file)
-    
-    PDB_ID_list = []
-    
+    pdb_id_list = []
     for file in filelist:
         name = file.split('/')[-1] # pdb_00007qom+01.cif
-        pdb_id = (name.split('+')[0]).upper()
-        PDB_ID_list.append(pdb_id)
+        pdb_id = os.path.splitext(name)[0].split('+')[0].upper()
+        pdb_id_list.append(pdb_id)
 
-    writing_entity_FASTA(clustering_directory, seqres_dict, PDB_ID_list)
+    seqres_dict = entry_dict_seqres(seqres_file, pdb_id_list)
+
+
+
+    writing_entity_FASTA(clustering_directory, seqres_dict, pdb_id_list)
+    del seqres_dict
 
     processing_RNA_PROTEIN_cluster(clustering_directory, f"{clustering_directory}/sub_seqres.txt")

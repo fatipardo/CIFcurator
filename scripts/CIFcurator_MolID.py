@@ -10,34 +10,38 @@
 
 r"""Step 3 of CIFcurator: assign the chain IDs of the entities (MolIDs) found in the CIF files.
 
-Reads every .cif file in source_dir, lists the entities (MolIDs) found in them, and asks
-you to give each entity a new chain ID for every copy of it. The rewritten CIF files are
-saved in target_dir. The script is interactive: it shows a menu and asks for options.
+Runs sequence clustering on the input CIF files from source_dir, provides an interactive menu to load or
+generate chain ID mappings, resolves polymeric chain concatenations, and writes curated
+CIF files to target_dir.
 
 Conversion Build Menu:
   1) Show full conversion
-         Show every entity and the chain IDs assigned to it so far.
+         Display every entity and the chain IDs assigned to it so far.
   2) Show only unassigned conversions
-         Show only the entities that still miss chain IDs.
+         Display only the entities that still lack chain IDs.
   3) Enter input file
-         Read the chain IDs from a file with one entity per line, in the format
-         ENTITY NAME:chainID,chainID,...   for example   WATER:F,G
+         Read chain IDs from a mapping file with one entity per line
+         (ENTITY_NAME:chainID,chainID,...), for example: WATER:F,G
   4) Generate input file
-         From the clustering information, an input file is generated for the user
+         Generate chain ID assignments using sequence clustering results and write
+         the mapping file to projdir.
   5) Continue to next step of curation
-         Shown once every entity has all its chain IDs. Writes
-         OldChainID_NewChainID_numbered_MolID_Files_Map.csv in target_dir
-         (original_chain_names:new_chain_names:entity_name:number_of_files:file_name).
+         Available once all entities have assigned chain IDs. Updates the master
+         entity-chain mapping, resolves polymeric chain concatenations (prompting
+         to accept or return to the menu if polymer/non-polymer chain ID overlaps
+         occur), writes tracking/diagnostic files, and proceeds to finalization.
   QUIT   Exit without writing CIF files.
 
-Entities given the same chain ID in a file are concatenated into one chain, and these
-concatenations are accepted automatically with option 5. When two polymer chains would be
-concatenated, they get different chain IDs instead (A, Ab, ...), and the corrected chain IDs
-are saved in {projdir}/updated_input_file.txt. Then option 6) Finalize Curation writes the
-CIF files to target_dir.
+Output & Diagnostic Files:
+  - In projdir: clustering_storage/, generated input mapping files,
+    updated_input_file.txt, and optional collision/divergence reports
+    (polymer_nonpolymer_collisions.txt and per_file_entity_chain_differences.txt)
+    when applicable.
+  - In target_dir: OldChainID_NewChainID_numbered_MolID_Files_Map.csv and, after
+    selecting option 6) Finalize Curation, the rewritten .cif files.
 
-The answers can also be given on standard input, for example:
-  printf '4\n3\ninput_file.txt\n5\n6\n' | CIFcurator_MolID.py clean_bank standard_MolID_bank .
+Non-interactive / piped input example:
+  printf '3\nTIM_input_file.txt\n5\n6\n' | CIFcurator_MolID.py source_dir target_dir projdir
 """
 
 from __future__ import print_function
@@ -86,12 +90,13 @@ MolID_ChainID_dict_of_lists = molidutils.CreateMasterUniqueMolIDinitialChainIDsL
 input_menu = ""
 input_menu_complete = ""
 final_menu=""
+returned_label = 0
 
 while(input_menu != "QUIT"):
     if (input_menu_complete == "1"):
         print("""Congratulations! You have successfully constructed your
                  conversion templates. You can proceed to the next section
-                 by selecting option 5 or, continue to edit your conversion
+                 by selecting option 5 or continue to edit your conversion
                  template through this menu
               """)
     print("""CIFcurator MolID Conversion Build Menu
@@ -112,14 +117,20 @@ while(input_menu != "QUIT"):
     elif (input_menu == "3"):
         molIDConversion_list = molidutils.add_user_conversion(molIDConversion_list)
     elif (input_menu == "4"):
-        final_chain_set = cifcluster.generate_chain_assignments(molIDConversion_list, master_molID_class_list,
-                                                                cluster_pdbchids, outlier_case_entries, projdir)
+        current_label = cifcluster.generate_chain_assignments(molIDConversion_list, master_molID_class_list,
+                                                              cluster_pdbchids, outlier_case_entries, projdir)
+        if current_label is not None:
+            returned_label = current_label
+
     elif (input_menu == "5"):
         if (input_menu_complete == "1"):
             master_molID_class_list = molidutils.update_masterlist(master_molID_class_list, molIDConversion_list)
             count_problems = molidutils.problem_counter(master_molID_class_list)
             if (count_problems != 0):
-                master_molID_class_list = cifcluster.resolve_polymeric_chain_concatenations(master_molID_class_list, f"{projdir}/updated_input_file.txt")
+                master_molID_class_list, returned_to_menu = cifcluster.resolve_polymeric_chain_concatenations(master_molID_class_list, molIDConversion_list, projdir, returned_label)
+                if returned_to_menu:
+                    input_menu_complete = molidutils.check_complete(molIDConversion_list)
+                    continue
 
                 # Added additional check
                 for molID_class in master_molID_class_list:

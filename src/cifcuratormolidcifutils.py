@@ -623,7 +623,10 @@ def show_full_conversion_and_file_list_by_number_chains(master_molID_class_list,
             new_chIDs = [molID_class.chID_newchID_map[chID] for chID in old_chIDs]
 
             if nchains > 5:
-                molIDCon_chID_list_forPrint = f"{nchains}x{new_chIDs[0]}"
+                if len(set(new_chIDs)) == 1:
+                    molIDCon_chID_list_forPrint = f"{nchains}x{new_chIDs[0]}"
+                else:
+                    molIDCon_chID_list_forPrint = ",".join(new_chIDs)
             else:
                 molIDCon_chID_list_forPrint = ",".join(new_chIDs)
 
@@ -662,6 +665,7 @@ def read_input_file(input_cnv_file):
     user_molID_chID_map = {}
     user_molID_list_v = []
     user_chID_list_v = []
+    prohibited_chars = ["_",",","!","?"]
 
     # Read user input file and create user_molID_chID_map
     if (input_cnv_file != ""):
@@ -675,6 +679,16 @@ def read_input_file(input_cnv_file):
                     chID = my_line[1].split(',')
                     user_molID_list_v.append(molID)
                     user_chID_list_v.append(chID)
+
+                    for chain in chID:
+                        for char in prohibited_chars:
+                            if char in chain:
+                                print(f"Your input list contains a prohibited character. "
+                                      f"The following characters cannot be used {prohibited_chars}. Please adjust the input file.")
+                                return {}
+
+            # Checking first if any if the chains have prohibited characters
+
 
             #links the entity name to the chain ID
             for molID_i, chID_i in zip(user_molID_list_v, user_chID_list_v):
@@ -811,6 +825,7 @@ def add_user_conversion(molIDConversion_list):
         # of convenience to the user
         for key in user_molID_chID_map:
             if (str(key)==str(molIDConversion.molID)):
+                molIDConversion.chID_list = []
                 molIDConversion.add_chID_list(user_molID_chID_map[key])
         molIDConversion.check_for_completeness()
     # !! molIDConversion_list has been updated
