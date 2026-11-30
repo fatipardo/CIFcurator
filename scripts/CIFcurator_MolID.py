@@ -96,7 +96,7 @@ while(input_menu != "QUIT"):
     if (input_menu_complete == "1"):
         print("""Congratulations! You have successfully constructed your
                  conversion templates. You can proceed to the next section
-                 by selection option 7 or, continue to edit your conversion
+                 by selecting option 5 or continue to edit your conversion
                  template through this menu
               """)
     print("""CIFcurator MolID Conversion Build Menu

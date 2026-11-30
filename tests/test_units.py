@@ -1540,6 +1540,14 @@ class TestMolIDScriptHelp(unittest.TestCase):
         for option in options:
             self.assertIn(option, self.result.stdout)
 
+    def test_messages_point_to_existing_options(self):
+        # Copilot review (5cbb907): the completion message still said "option 7", but 5 continues the curation
+        options = set(re.findall(r'^\s*(?:print\(")?\s*(\d)\) ', self.code, re.MULTILINE))
+        mentioned = re.findall(r'option (\d)\b', self.code, re.IGNORECASE)
+        self.assertIn('5', mentioned)
+        for number in mentioned:
+            self.assertIn(number, options)
+
     def test_help_does_not_list_removed_options(self):
         for removed in ('Search MolID to add chain ID conversion', 'Go entry by entry', 'Remove a chain ID conversion',
                         'A) Track changes',
