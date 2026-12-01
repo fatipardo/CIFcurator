@@ -406,6 +406,14 @@ class TestPdbUtils(TempDirTestCase):
               "MAPRKFFVGGNWKMNG\n")
     IDS = ['pdb_00001aw1', 'pdb_00002y62']
 
+    def setUp(self):
+        super().setUp()
+        # One attempt only, so a failure is raised at once; the retry tests set their own values
+        for name, value in [('DOWNLOAD_ATTEMPTS', 1), ('DOWNLOAD_WAIT', 0)]:
+            patcher = mock.patch.object(pdbutils, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_extended_pdbid(self):
         for pdbid in ['1aw1', '1AW1', 'pdb_00001aw1', 'PDB_00001AW1', ' 1aw1\n']:
             with self.subTest(pdbid=pdbid):
@@ -528,7 +536,7 @@ class TestPdbUtils(TempDirTestCase):
 
         full = b'data_TEST\n' * 100
         responses = iter([Interrupted(full, len(full)), Response(b'data_', len(full))])
-        with mock.patch.object(pdbutils, 'urlopen', side_effect=lambda url: next(responses)), quiet():
+        with mock.patch.object(pdbutils, 'urlopen', side_effect=lambda url, **kw: next(responses)), quiet():
             pdbutils.download_from_url('https://example.org/file.cif', target)
         with open(target, 'rb') as f:
             self.assertEqual(f.read(), full)
@@ -561,7 +569,8 @@ class TestPdbUtils(TempDirTestCase):
                    '<a href="pdb_00001aw1-assembly2.cif.gz">x</a><a href="pdb_00001aw1-assembly1.cif.gz">x</a>')
         with mock.patch.object(pdbutils, 'urlopen', return_value=io.BytesIO(listing.encode())) as op:
             names = pdbutils.list_assemblies_from_id('1AW1')
-        op.assert_called_once_with('https://files-beta.wwpdb.org/pub/wwpdb/pdb/data/entries/aw/pdb_00001aw1/assemblies/')
+        op.assert_called_once_with('https://files-beta.wwpdb.org/pub/wwpdb/pdb/data/entries/aw/pdb_00001aw1/assemblies/',
+                                   timeout=pdbutils.DOWNLOAD_TIMEOUT)
         self.assertEqual(names, ['pdb_00001aw1-assembly1.cif.gz', 'pdb_00001aw1-assembly2.cif.gz',
                                  'pdb_00001aw1-assembly10.cif.gz'])
 
@@ -569,6 +578,73 @@ class TestPdbUtils(TempDirTestCase):
         missing = pdbutils.HTTPError('https://example.org/', 404, 'Not Found', {}, None)
         with mock.patch.object(pdbutils, 'urlopen', side_effect=missing):
             self.assertEqual(pdbutils.list_assemblies_from_id('pdb_00001aw1'), [])
+
+    def test_download_from_url_retries_after_dropped_connection(self):
+        # NOV2026: files-beta.wwpdb.org dropped a connection during a TIM run (SSL UNEXPECTED_EOF_WHILE_READING)
+        class Response(io.BytesIO):
+            def info(self):
+                return {}
+        dropped = pdbutils.URLError(pdbutils.ssl.SSLEOFError(8, 'EOF occurred in violation of protocol'))
+        target = os.path.join(self.tmp, 'local.cif')
+        with mock.patch.object(pdbutils, 'DOWNLOAD_ATTEMPTS', 3), \
+                mock.patch.object(pdbutils, 'urlopen', side_effect=[dropped, dropped, Response(b'data_TEST\n')]) as op, \
+                mock.patch.object(pdbutils.time, 'sleep') as sleep, quiet() as out:
+            pdbutils.download_from_url('https://example.org/file.cif', target)
+        self.assertEqual(op.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(0), mock.call(0)])
+        self.assertIn('attempt 1/3', out.getvalue())
+        with open(target) as f:
+            self.assertEqual(f.read(), 'data_TEST\n')
+        self.assertEqual(os.listdir(self.tmp), ['local.cif'])
+
+    def test_retries_wait_longer_each_time_then_raise(self):
+        dropped = pdbutils.URLError(ConnectionResetError(104, 'Connection reset by peer'))
+        with mock.patch.object(pdbutils, 'DOWNLOAD_ATTEMPTS', 4), mock.patch.object(pdbutils, 'DOWNLOAD_WAIT', 5), \
+                mock.patch.object(pdbutils, 'urlopen', side_effect=dropped) as op, \
+                mock.patch.object(pdbutils.time, 'sleep') as sleep, quiet():
+            with self.assertRaises(pdbutils.URLError):
+                pdbutils.list_assemblies_from_id('1aw1')
+        self.assertEqual(op.call_count, 4)
+        self.assertEqual(sleep.call_args_list, [mock.call(5), mock.call(10), mock.call(20)])
+
+    def test_truncated_download_is_retried(self):
+        class Response(io.BytesIO):
+            def __init__(self, data, length):
+                super().__init__(data)
+                self.length = length
+
+            def info(self):
+                return {'Content-Length': str(self.length)}
+        full = gzip.compress(b'data_TEST\n')
+        target = os.path.join(self.tmp, 'local.cif')
+        with mock.patch.object(pdbutils, 'DOWNLOAD_ATTEMPTS', 2), \
+                mock.patch.object(pdbutils, 'urlopen', side_effect=[Response(full[:5], len(full)), Response(full, len(full))]), \
+                mock.patch.object(pdbutils.time, 'sleep'), quiet():
+            pdbutils.download_from_url('https://example.org/file.cif.gz', target, gunzip=True)
+        with open(target) as f:
+            self.assertEqual(f.read(), 'data_TEST\n')
+        self.assertEqual(os.listdir(self.tmp), ['local.cif'])
+
+    def test_permanent_errors_are_not_retried(self):
+        for error in [pdbutils.HTTPError('https://example.org/', 404, 'Not Found', {}, None),
+                      pdbutils.HTTPError('https://example.org/', 403, 'Forbidden', {}, None),
+                      PermissionError(13, 'Permission denied')]:
+            with self.subTest(error=error), mock.patch.object(pdbutils, 'DOWNLOAD_ATTEMPTS', 5), \
+                    mock.patch.object(pdbutils, 'urlopen', side_effect=error) as op, \
+                    mock.patch.object(pdbutils.time, 'sleep') as sleep:
+                with self.assertRaises(type(error)):
+                    pdbutils.read_json_from_url('https://example.org/')
+                self.assertEqual(op.call_count, 1)
+                sleep.assert_not_called()
+
+    def test_server_errors_are_retried(self):
+        for code in [429, 500, 503]:
+            error = pdbutils.HTTPError('https://example.org/', code, 'Busy', {}, None)
+            with self.subTest(code=code), mock.patch.object(pdbutils, 'DOWNLOAD_ATTEMPTS', 2), \
+                    mock.patch.object(pdbutils, 'urlopen', side_effect=[error, io.BytesIO(b'{"a": 1}')]) as op, \
+                    mock.patch.object(pdbutils.time, 'sleep'), quiet():
+                self.assertEqual(pdbutils.read_json_from_url('https://example.org/'), {'a': 1})
+                self.assertEqual(op.call_count, 2)
 
     def test_download_assemblies_from_id_builds_beta_urls(self):
         names = ['pdb_00001aw1-assembly1.cif.gz', 'pdb_00001aw1-assembly2.cif.gz', 'pdb_00001aw1-assembly10.cif.gz']
@@ -581,6 +657,78 @@ class TestPdbUtils(TempDirTestCase):
             mock.call(url + 'pdb_00001aw1-assembly2.cif.gz', '/some/dir/pdb_00001aw1+02.cif', gunzip=True),
             mock.call(url + 'pdb_00001aw1-assembly10.cif.gz', '/some/dir/pdb_00001aw1+10.cif', gunzip=True)])
 
+
+    # NOV2026: a run that was interrupted picks up where it stopped
+    def test_is_complete_cif(self):
+        lines = ASSEMBLY_FILE.splitlines(keepends=True)
+        cases = {'assembly.cif': (ASSEMBLY_FILE, True), 'csm.cif': (CSM_FILE, True),
+                 'spaces.cif': (ASSEMBLY_FILE + '\n \n', True), 'cut.cif': (''.join(lines[:-3]), False),
+                 'cut_in_line.cif': (ASSEMBLY_FILE[:-10], False), 'empty.cif': ('', False),
+                 'html.cif': ('<html>Error</html>\n#\n', False)}
+        for name, (text, complete) in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(pdbutils.is_complete_cif(self.write(name, text)), complete)
+        self.assertFalse(pdbutils.is_complete_cif(os.path.join(self.tmp, 'missing.cif')))
+
+    def test_download_assemblies_keeps_complete_files(self):
+        names = ['pdb_00001aw1-assembly1.cif.gz', 'pdb_00001aw1-assembly2.cif.gz', 'pdb_00001aw1-assembly3.cif.gz']
+        self.write('pdb_00001aw1+01.cif', ASSEMBLY_FILE)
+        self.write('pdb_00001aw1+02.cif', ASSEMBLY_FILE[:len(ASSEMBLY_FILE)//2])
+        url = 'https://files-beta.wwpdb.org/pub/wwpdb/pdb/data/entries/aw/pdb_00001aw1/assemblies/'
+        with mock.patch.object(pdbutils, 'list_assemblies_from_id', return_value=names), \
+                mock.patch.object(pdbutils, 'download_from_url') as dl, quiet() as out:
+            pdbutils.download_assemblies_from_id('1aw1', download_dir=self.tmp)
+        self.assertEqual(dl.call_args_list, [
+            mock.call(url + 'pdb_00001aw1-assembly2.cif.gz', self.tmp + '/pdb_00001aw1+02.cif', gunzip=True),
+            mock.call(url + 'pdb_00001aw1-assembly3.cif.gz', self.tmp + '/pdb_00001aw1+03.cif', gunzip=True)])
+        self.assertIn('kept ' + self.tmp + '/pdb_00001aw1+01.cif', out.getvalue())
+        self.assertIn(self.tmp + '/pdb_00001aw1+02.cif is incomplete', out.getvalue())
+        with mock.patch.object(pdbutils, 'list_assemblies_from_id', return_value=names), \
+                mock.patch.object(pdbutils, 'download_from_url') as dl, quiet():
+            pdbutils.download_assemblies_from_id('1aw1', download_dir=self.tmp, redownload=True)
+        self.assertEqual(dl.call_count, 3)
+
+    def test_interrupted_download_picks_up_where_it_stopped(self):
+        # As in the TIM run: the connection drops while the 3rd of 4 files is requested
+        projdir = os.path.join(self.tmp, 'proj')
+        os.mkdir(projdir)
+        meta = ['>pdb_00001aw1_A mol:protein length:255  TRIOSEPHOSPHATE ISOMERASE\n',
+                '>pdb_00002y62_A mol:protein length:251  Triosephosphate isomerase\n']
+        listings = {'pdb_00001aw1': 2, 'pdb_00002y62': 2}
+        requested = []
+
+        def urlopen(url, timeout=None):
+            requested.append(url)
+            pdbid = re.search(r'(pdb_[0-9a-z]{8})/assemblies/', url).group(1)
+            if url.endswith('/assemblies/'):
+                links = ''.join('<a href="{0}-assembly{1}.cif.gz">x</a>'.format(pdbid, n)
+                                for n in range(1, listings[pdbid]+1))
+                return io.BytesIO(links.encode())
+            if dropped and url.endswith('pdb_00002y62-assembly1.cif.gz'):
+                raise pdbutils.URLError(pdbutils.ssl.SSLEOFError(8, 'EOF occurred in violation of protocol'))
+            data = gzip.compress(ASSEMBLY_FILE.encode())
+
+            class Response(io.BytesIO):
+                def info(self):
+                    return {'Content-Length': str(len(data))}
+            return Response(data)
+
+        dropped = True
+        with mock.patch.object(pdbutils, 'urlopen', side_effect=urlopen), quiet():
+            with self.assertRaises(pdbutils.URLError):
+                pdbutils.download_pdb_from_metadata(meta, projdir=projdir)
+        raw = os.path.join(projdir, 'raw_bank')
+        self.assertEqual(sorted(os.listdir(raw)), ['pdb_00001aw1+01.cif', 'pdb_00001aw1+02.cif'])
+        for name in os.listdir(raw):
+            self.assertTrue(pdbutils.is_complete_cif(os.path.join(raw, name)))
+        dropped = False
+        requested.clear()
+        with mock.patch.object(pdbutils, 'urlopen', side_effect=urlopen), quiet():
+            pdbutils.download_pdb_from_metadata(meta, projdir=projdir)
+        self.assertEqual([u.rsplit('/', 1)[-1] for u in requested if u.endswith('.gz')],
+                         ['pdb_00002y62-assembly1.cif.gz', 'pdb_00002y62-assembly2.cif.gz'])
+        self.assertEqual(sorted(os.listdir(raw)), ['pdb_00001aw1+01.cif', 'pdb_00001aw1+02.cif',
+                                                   'pdb_00002y62+01.cif', 'pdb_00002y62+02.cif'])
 
 class TestRetrieveSequencesMatching(TempDirTestCase):
     """OCT2026: Step 1 search by sequence, reading pdb_seqres once for all the reference sequences."""
@@ -673,6 +821,46 @@ class TestCsmDownload(TempDirTestCase):
         dl.assert_called_once_with(urls['AF_AFP60174F1'], self.tmp + '/raw_bank/AF-P60174-F1+01.cif')
         self.assertIn('ONE PROTEIN CHAIN ONLY', out.getvalue())
         self.assertIn('Skipping MA_MABAKCEPC', out.getvalue())
+
+    def test_download_csm_keeps_complete_files(self):
+        # NOV2026: a complete model is kept; its file name comes from its URL, so the URL is still looked up
+        self.write('raw_bank/AF-P60174-F1+01.cif', CSM_FILE)
+        urls = {'AF_AFP60174F1': 'https://alphafold.ebi.ac.uk/files/AF-P60174-F1-model_v6.cif',
+                'AF_AFP00940F1': 'https://alphafold.ebi.ac.uk/files/AF-P00940-F1-model_v6.cif'}
+        with mock.patch.object(pdbutils, 'search_csm_from_keyword', return_value=list(urls)), \
+                mock.patch.object(pdbutils, 'csm_cif_url', side_effect=urls.get), \
+                mock.patch.object(pdbutils, 'download_from_url') as dl, quiet() as out:
+            downloaded = pdbutils.download_csm_from_keyword('triosephosphate isomerase', projdir=self.tmp)
+        self.assertEqual(downloaded, ['AF-P60174-F1', 'AF-P00940-F1'])
+        dl.assert_called_once_with(urls['AF_AFP00940F1'], self.tmp + '/raw_bank/AF-P00940-F1+01.cif')
+        self.assertIn('kept', out.getvalue())
+        with mock.patch.object(pdbutils, 'search_csm_from_keyword', return_value=list(urls)), \
+                mock.patch.object(pdbutils, 'csm_cif_url', side_effect=urls.get), \
+                mock.patch.object(pdbutils, 'download_from_url') as dl, quiet():
+            pdbutils.download_csm_from_keyword('triosephosphate isomerase', projdir=self.tmp, redownload=True)
+        self.assertEqual(dl.call_count, 2)
+
+    def test_afdb_server_error_is_retried(self):
+        # 2026-11-30, server job BHFBC5DTDR8GGAQW: the AlphaFold DB API answered HTTP 500 once for Q6NKI3
+        # and Step 1 stopped. Now the request is repeated, and the model is downloaded.
+        answer = json.dumps([{'entryId': 'AF-Q6NKI3-F1',
+                              'cifUrl': 'https://alphafold.ebi.ac.uk/files/AF-Q6NKI3-F1-model_v6.cif'}]).encode()
+        provenance = json.dumps({'rcsb_comp_model_provenance': {'entry_id': 'AF-Q6NKI3-F1',
+                                                                'source_db': 'AlphaFoldDB'}}).encode()
+        calls = []
+        def fake_urlopen(request, timeout=None):
+            url = request if isinstance(request, str) else request.full_url
+            calls.append(url)
+            if url.startswith(pdbutils.AFDB_API_URL) and len([c for c in calls if c == url]) == 1:
+                raise HTTPError(url, 500, 'Internal Server Error', None, None)
+            return io.BytesIO(answer if url.startswith(pdbutils.AFDB_API_URL) else provenance)
+        with mock.patch.object(pdbutils, 'urlopen', side_effect=fake_urlopen), \
+                mock.patch.object(pdbutils, 'DOWNLOAD_ATTEMPTS', 5), mock.patch.object(pdbutils, 'DOWNLOAD_WAIT', 0), \
+                quiet() as out:
+            url = pdbutils.csm_cif_url('AF_AFQ6NKI3F1')
+        self.assertEqual(url, 'https://alphafold.ebi.ac.uk/files/AF-Q6NKI3-F1-model_v6.cif')
+        self.assertEqual(len([c for c in calls if c.startswith(pdbutils.AFDB_API_URL)]), 2)
+        self.assertIn('WARNING', out.getvalue())
 
 
 class TestCsmSequences(TempDirTestCase):
@@ -1627,7 +1815,7 @@ class TestDownloadScript(TempDirTestCase):
         Run the script in this process, with every download mocked; the CSM search finds `models` (AFIDs).
         Returns the mocks.
         """
-        def fake_assemblies(pdbid, download_dir=None):
+        def fake_assemblies(pdbid, download_dir=None, redownload=False):
             # One assembly per entry, as the wwPDB beta archive serves it
             with open(os.path.join(download_dir, pdbid + '+01.cif'), 'w') as f:
                 f.write(ASSEMBLY_FILE)
@@ -1636,7 +1824,7 @@ class TestDownloadScript(TempDirTestCase):
             shutil.copy(self.seqfile, seqfile)
             return seqfile
 
-        def fake_csm(keyword, projdir=None, max_models=None):
+        def fake_csm(keyword, projdir=None, max_models=None, redownload=False):
             for afid in models:
                 with open(os.path.join(projdir, 'raw_bank', afid + '+01.cif'), 'w') as f:
                     f.write(CSM_FILE.replace('AF-P99999-F1', afid))
@@ -1672,6 +1860,7 @@ class TestDownloadScript(TempDirTestCase):
         self.assertEqual([c.args[0] for c in dl.call_args_list], ['pdb_00001aaa', 'pdb_00002bbb', 'pdb_00003ccc'])
         seq.assert_not_called()  # the sequence file exists, so it is reused
         csm.assert_not_called()  # --csm is False by default
+        self.assertTrue(all(c.kwargs['redownload'] is False for c in dl.call_args_list))  # NOV2026: resume by default
         names = ['pdb_00001aaa+01.cif', 'pdb_00002bbb+01.cif', 'pdb_00003ccc+01.cif']
         self.assertEqual(sorted(f for f in os.listdir(os.path.join(self.projdir, 'raw_bank')) if f.endswith('.cif')), names)
         self.assertEqual(sorted(f for f in os.listdir(os.path.join(self.projdir, 'clean_bank')) if f.endswith('.cif')), names)
@@ -1687,10 +1876,18 @@ class TestDownloadScript(TempDirTestCase):
     def test_csm_true_downloads_models(self):
         _, _, csm = self.run_in_process(['TEST PROTEIN', '--projdir', self.projdir, '--seqfile', self.seqfile,
                                          '--csm', 'True', '--max-models', '3'])
-        csm.assert_called_once_with('TEST PROTEIN', projdir=self.projdir, max_models=3)
+        csm.assert_called_once_with('TEST PROTEIN', projdir=self.projdir, max_models=3, redownload=False)
         _, _, csm = self.run_in_process(['TEST PROTEIN', '--projdir', self.projdir, '--seqfile', self.seqfile,
                                          '--csm', 'true'])
-        csm.assert_called_once_with('TEST PROTEIN', projdir=self.projdir, max_models=None)
+        csm.assert_called_once_with('TEST PROTEIN', projdir=self.projdir, max_models=None, redownload=False)
+
+    def test_redownload_downloads_structures_again(self):
+        # NOV2026: without --redownload, complete files in raw_bank are kept (resume after an interruption)
+        dl, _, csm = self.run_in_process(['TEST PROTEIN', '--projdir', self.projdir, '--seqfile', self.seqfile,
+                                          '--csm', 'True', '--redownload'])
+        self.assertEqual(len(dl.call_args_list), 3)
+        self.assertTrue(all(c.kwargs['redownload'] is True for c in dl.call_args_list))
+        csm.assert_called_once_with('TEST PROTEIN', projdir=self.projdir, max_models=None, redownload=True)
 
     def test_model_sequences_added_to_the_sequence_file(self):
         # NOV2026 (PR #240, 112d87d): Step 3 clusters the models with the PDB chains
