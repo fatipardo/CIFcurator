@@ -813,7 +813,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def submit(self, dry_run=False):
         """A new job from the form; with dry_run, only the rerun plan (nothing is created)."""
-        length = int(self.headers.get('Content-Length') or 0)
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            raise InputError('Content-Length must be a non-negative integer.')
+        if length < 0:
+            raise InputError('Content-Length must be a non-negative integer.')
         if length > MAX_UPLOAD_BYTES:
             raise InputError('The uploaded files are too large (at most {0} MB).'.format(MAX_UPLOAD_BYTES // 2**20))
         fields = parse_multipart(self.headers.get('Content-Type', ''), self.rfile.read(length))
