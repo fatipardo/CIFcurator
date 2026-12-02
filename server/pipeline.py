@@ -347,7 +347,9 @@ def count_entries(keyword, seqfile, update=False):
                 seq = line.rstrip('\n').upper()
                 for length, refs in refs_by_length.items():
                     if len(seq) >= length and seq[len(seq)-length:] in refs:
-                        entries.add(pdbutils.extended_pdbid(prevline.lstrip('>').split()[0].rsplit('_', 1)[0]))
+                        entry = prevline.lstrip('>').split()[0].rsplit('_', 1)[0]
+                        if not entry.upper().startswith('AF-'):
+                            entries.add(pdbutils.extended_pdbid(entry))
                         break
             prevline = line
     return len(entries)
