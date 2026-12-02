@@ -217,6 +217,10 @@ class Pipeline:
         for path in (log_path, os.path.join(self.projdir, 'excluded_structures.txt')):
             with open(path, 'w') as f:
                 f.write(text)
+        # The file names for Step 3, saved here and not when Step 3 starts: a rerun from Step 3 of a job that
+        # stopped between the two steps reads them (see reuse), and would otherwise leave nothing out
+        with open(os.path.join(self.logdir, 'excluded_files.txt'), 'w') as f:
+            f.write(''.join(name + '\n' for name in matched))
         print(text)
         if kept == 0:
             raise StepFailed('Every downloaded structure was left out: Steps 3-5 need at least one.')
@@ -232,11 +236,8 @@ class Pipeline:
                self.rel(self.seqfile)]
         if self.input_file:
             cmd += ['--input-file', self.rel(self.input_file)]
-        if self.excluded_files:
-            path = os.path.join(self.logdir, 'excluded_files.txt')
-            with open(path, 'w') as f:
-                f.write('\n'.join(self.excluded_files) + '\n')
-            cmd += ['--exclude-file', self.rel(path)]
+        if self.excluded_files:  # written by the exclusion step (or reused from the earlier job)
+            cmd += ['--exclude-file', self.rel(os.path.join(self.logdir, 'excluded_files.txt'))]
         self.run('molid', cmd, cwd=self.projdir)
 
     def chainid(self):
@@ -415,6 +416,10 @@ def run_molid(source_dir, target_dir, projdir, seqfile, input_file=None, exclude
         if current_label is not None:
             next_label = current_label
         input_file = os.path.join(projdir, 'input_file.txt')
+    elif os.path.abspath(input_file) != os.path.abspath(os.path.join(projdir, 'input_file.txt')):
+        # A copy in the project as input_file.txt, as the generated one, so that it is in the zip
+        # (an uploaded file is outside the project; Copilot review, PR #242)
+        shutil.copyfile(input_file, os.path.join(projdir, 'input_file.txt'))
     print('Entering the input file {0} (menu option 3)'.format(input_file))
     user_molID_chID_map = molidutils.read_input_file(input_file)
     for molIDConversion in molIDConversion_list:  # as molidutils.add_user_conversion
@@ -525,10 +530,11 @@ def first_unfinished_step(states):
 
 def read_name_list(text):
     """Names separated by new lines, commas, semicolons or spaces; '#' starts a comment."""
-    names = []
+    names, seen = [], set()  # the set: fast also for a long list (an upload of up to 20 MB, Copilot review)
     for line in text.splitlines():
         for name in re.split(r'[\s,;]+', line.split('#', 1)[0]):
-            if name and name not in names:
+            if name and name not in seen:
+                seen.add(name)
                 names.append(name)
     return names
 

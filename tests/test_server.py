@@ -766,6 +766,75 @@ class TestModelSequencesInStep3(unittest.TestCase):
         self.assertFalse(os.path.exists(seqfile))
 
 
+class TestThirdReview(unittest.TestCase):
+    """Copilot's 3rd review of PR #242 (issues in code that had not changed)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='cifc-review3-')
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_long_name_list(self):
+        # an exclusion list of 20 MB: read quickly (it is refused afterwards, MAX_EXCLUDED), in order, once each
+        names = ['pdb_{0:08d}'.format(i) for i in range(300000)]
+        started = time.time()
+        got = srv.pipeline.read_name_list('\n'.join(names + names[:10]) + '\n# comment pdb_99999999\n')
+        self.assertLess(time.time() - started, 10)
+        self.assertEqual(got, names)
+
+    def test_exclusion_step_saves_the_files_for_step_3(self):
+        # A job that stops after the exclusion step, before Step 3, and is rerun from Step 3: the structures
+        # are still left out
+        projdir = os.path.join(self.tmp, 'proj')
+        os.makedirs(os.path.join(projdir, 'clean_bank'))
+        for name in ('pdb_00001abc+01.cif', 'pdb_00002abc+01.cif'):
+            open(os.path.join(projdir, 'clean_bank', name), 'w').close()
+        seqfile = os.path.join(self.tmp, 'seq.fasta')
+        p = srv.pipeline.Pipeline('kw', projdir, seqfile, exclude=['1abc'])
+        os.makedirs(p.logdir)
+        with mock.patch('sys.stdout', io.StringIO()):
+            p.exclude_structures()
+        with open(os.path.join(p.logdir, 'excluded_files.txt')) as f:
+            self.assertEqual(f.read(), 'pdb_00001abc+01.cif\n')
+        rerun = os.path.join(self.tmp, 'rerun')
+        srv.pipeline.reuse_outputs(projdir, rerun, 'molid')
+        p2 = srv.pipeline.Pipeline('kw', rerun, seqfile, exclude=['1abc'], start_step='molid')
+        p2.reuse('download')
+        p2.reuse('exclude')
+        self.assertEqual(p2.excluded_files, ['pdb_00001abc+01.cif'])
+
+    def test_uploaded_input_file_goes_into_the_project(self):
+        # so that it is in the zip, as input_file.txt (as the generated one)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import _support  # noqa: F401  (CIFcurator from this checkout's src/)
+        from test_units import CSM_FILE
+        from CIFcurator import cifcluster
+        from CIFcurator import cifcuratormolidcifutils as molidutils
+        projdir = os.path.join(self.tmp, 'project')
+        os.makedirs(os.path.join(projdir, 'clean_bank'))
+        with open(os.path.join(projdir, 'clean_bank', 'AF-P99999-F1+01.cif'), 'w') as f:
+            f.write(CSM_FILE)
+        upload = os.path.join(self.tmp, 'inputs', 'my_chains.txt')
+        os.makedirs(os.path.dirname(upload))
+        with open(upload, 'w') as f:
+            f.write('uploaded\n')
+
+        class Stop(Exception):
+            pass
+        with mock.patch.object(cifcluster, 'run_clustering_pipeline'), \
+                mock.patch.object(cifcluster, 'finding_problematic_cluster_results', return_value=({}, [])), \
+                mock.patch.object(molidutils, 'read_input_file', side_effect=Stop), \
+                mock.patch('sys.stdout', io.StringIO()):
+            with self.assertRaises(Stop):
+                srv.pipeline.run_molid(os.path.join(projdir, 'clean_bank'), os.path.join(projdir, 'out'), projdir,
+                                       os.path.join(self.tmp, 'seq.fasta'), input_file=upload)
+        with open(os.path.join(projdir, 'input_file.txt')) as f:
+            self.assertEqual(f.read(), 'uploaded\n')
+
+    def test_server_data_is_not_committed(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.gitignore')) as f:
+            self.assertIn('server/server_data/', f.read().split())
+
+
 class TestRelativePaths(unittest.TestCase):
     """The steps get paths relative to their working directory: the job number (in the path of projdir)
     must not end up in the files of the zip (logs, alignment headers, records)."""
@@ -786,7 +855,9 @@ class TestRelativePaths(unittest.TestCase):
         p = srv.pipeline.Pipeline('kw', projdir, seqfile, input_file=os.path.join(job, 'inputs', 'input_file.txt'),
                                   reference_json=os.path.join(job, 'inputs', 'StandardSequences.json'), exclude=['1abc'])
         os.makedirs(p.logdir)
-        p.excluded_files = ['pdb_00001abc+01.cif']
+        p.excluded_files = ['pdb_00001abc+01.cif']  # and the file of the exclusion step:
+        with open(os.path.join(p.logdir, 'excluded_files.txt'), 'w') as f:
+            f.write('pdb_00001abc+01.cif\n')
         calls = []
         p.run = lambda key, cmd, cwd, answers=None, append=False: calls.append((cmd, cwd, answers or ''))
         for step in (p.download, p.molid, p.chainid, p.residueid):

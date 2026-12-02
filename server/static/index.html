@@ -442,8 +442,8 @@ async function loadJobs() {
   }
   for (const job of data.jobs) {
     const tr = el('tr');
-    const open = el('a', {}, job.keyword);
-    open.addEventListener('click', () => showJob(job.id));
+    const open = el('a', {href: '?job=' + encodeURIComponent(job.id)}, job.keyword);  // href: reachable with the keyboard
+    open.addEventListener('click', (event) => { event.preventDefault(); showJob(job.id); });
     const name = el('td'); name.append(open);
     const state = el('td'); state.append(el('span', {class: 'badge ' + job.state}, job.state));
     const dl = el('td');
