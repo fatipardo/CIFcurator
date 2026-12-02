@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 # python is only on the PATH through the image's entrypoint (micromamba), also for docker compose exec
-busy=$(docker compose exec -T cifcurator /usr/local/bin/_entrypoint.sh python -c "import glob, json; print(sum(json.load(open(p))['state'] in ('queued', 'running') for p in glob.glob('/data/jobs/*/job.json')))" 2>/dev/null) || busy=0
+busy=$(docker compose exec -T cifcurator /usr/local/bin/_entrypoint.sh python -c "import glob, json; print(sum(json.load(open(p))['state'] in ('queued', 'running') for p in glob.glob('/data/jobs/*/job.json')))" 2>/dev/null) || busy=unknown
 if ! [[ "$busy" =~ ^[0-9]+$ ]]; then
     echo "Could not count the jobs of the server. If none is queued or running: bash update.sh --force"
     [ "${1:-}" = --force ] || exit 1
