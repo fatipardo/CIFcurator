@@ -671,9 +671,9 @@ def clean_input_file(data):
         if not line:
             continue
         name, sep, chains = line.partition(':')
-        if not sep or not name.strip() or not all(c.strip() for c in chains.split(',')):
-            raise InputError('Line {0} of the input file is not in the format ENTITY NAME:chainID,chainID,... '
-                             '(e.g. TRIOSEPHOSPHATE ISOMERASE:A,Ab): {1!r}'.format(number, line[:100]))
+        if not sep or not name.strip() or not all(re.fullmatch(r'[A-Za-z0-9]+', c) for c in chains.split(',')):
+            raise InputError('Line {0} must use ENTITY NAME:chainID,chainID,... with '
+                             'chain IDs containing only letters and digits: {1!r}'.format(number, line[:100]))
         lines.append(line)
     if not lines:
         raise InputError('The input file is empty.')
