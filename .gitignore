@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+# Server settings with the email password (deploy/.env.example is the template)
+deploy/.env
+# Jobs of a server run without Docker: results, and the email addresses in notify/
+server/server_data/

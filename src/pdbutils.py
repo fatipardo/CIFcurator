@@ -5,9 +5,12 @@ import re
 import gzip
 import uuid
 import json
+import time
+import ssl
+import http.client
 import numpy as np
 from urllib.request import urlopen, Request
-from urllib.error import HTTPError, ContentTooShortError
+from urllib.error import URLError, HTTPError, ContentTooShortError
 from contextlib import closing, suppress
 from Bio.PDB.MMCIFParser import FastMMCIFParser
 from Bio.PDB.MMCIF2Dict import MMCIF2Dict
@@ -27,6 +30,12 @@ They have no nucleic acids, ligands, waters or other copies of the protein. For 
 no guide RNA or target DNA, and a triosephosphate isomerase model is a monomer, while the experimental
 structures are dimers. Models cover the full UniProt sequence (signal peptides included), and the
 B-factor column holds the model confidence (pLDDT), not a B-factor."""
+# NOV2026: servers sometimes drop a connection during long runs (e.g. SSL UNEXPECTED_EOF_WHILE_READING from
+# files-beta.wwpdb.org), so every request waits at most DOWNLOAD_TIMEOUT seconds and a failed one is retried
+# up to DOWNLOAD_ATTEMPTS times in all, waiting DOWNLOAD_WAIT seconds, then twice as long after each failure
+DOWNLOAD_TIMEOUT=60
+DOWNLOAD_ATTEMPTS=5
+DOWNLOAD_WAIT=5
 #
 def extended_pdbid(pdbid):
     """
@@ -73,7 +82,7 @@ def entry_url(pdbid):
     pdbid = extended_pdbid(pdbid)
     return ARCHIVE_URL+'data/entries/'+pdbid[-3:-1]+'/'+pdbid+'/'
 #
-def download_pdb_from_metadata(metadata, projdir=None):
+def download_pdb_from_metadata(metadata, projdir=None, redownload=False):
     """
     Downloads all the biological assemblies of the PDB entries found in the metadata, in this case
     the description lines of the fasta files, and saves them in the specified project directory.
@@ -86,6 +95,9 @@ def download_pdb_from_metadata(metadata, projdir=None):
         A list of metadata strings, from which PDB IDs will be extracted.
     projdir : str, optional
         The path to the project directory where the PDB files will be saved. If None, a message will display.
+    redownload : bool, optional
+        NOV2026: if False (default), assembly files that are already complete in raw_bank are kept, so a run
+        that was interrupted picks up where it stopped (see is_complete_cif). If True, all are downloaded again.
 
     Returns:
     --------
@@ -99,7 +111,7 @@ def download_pdb_from_metadata(metadata, projdir=None):
             os.mkdir(download_dir)
         idset = get_idset_from_metadata(metadata)
         for pdbid in idset:
-            download_assemblies_from_id(pdbid, download_dir=download_dir)
+            download_assemblies_from_id(pdbid, download_dir=download_dir, redownload=redownload)
 
 def download_pdb_from_id(pdbid, pdbformat='.cif', download_dir=None):
     """
@@ -144,9 +156,9 @@ def list_assemblies_from_id(pdbid):
         Empty if the entry has no assemblies directory.
     """
     pdbid = extended_pdbid(pdbid)
+    url = entry_url(pdbid)+'assemblies/'
     try:
-        with closing(urlopen(entry_url(pdbid)+'assemblies/')) as r:
-            listing = r.read().decode('utf-8', errors='replace')
+        listing = with_retries(lambda: read_url(url), url).decode('utf-8', errors='replace')
     except HTTPError as e:
         if e.code == 404:
             return []
@@ -154,7 +166,7 @@ def list_assemblies_from_id(pdbid):
     found = re.findall(r'href="(' + pdbid + r'-assembly(\d+)\.cif\.gz)"', listing)
     return [name for name, num in sorted(set(found), key=lambda x: int(x[1]))]
 
-def download_assemblies_from_id(pdbid, download_dir=None):
+def download_assemblies_from_id(pdbid, download_dir=None, redownload=False):
     """
     Downloads all the biological assemblies of a specific PDB ID from the wwPDB beta archive,
     decompresses them and saves them in the specified directory as PDBID+NN.cif, where PDBID is the
@@ -167,6 +179,9 @@ def download_assemblies_from_id(pdbid, download_dir=None):
         The PDB ID (legacy or extended) of the entry whose assemblies will be downloaded.
     download_dir : str, optional
         The directory where the downloaded files will be saved. If None, a message will display.
+    redownload : bool, optional
+        NOV2026: if False (default), an assembly file that is already complete is kept (see is_complete_cif).
+        If True, it is downloaded again.
 
     Returns:
     --------
@@ -182,6 +197,8 @@ def download_assemblies_from_id(pdbid, download_dir=None):
         for name in filenames:
             number = int(re.search(r'-assembly(\d+)\.cif\.gz$', name).group(1))
             target = download_dir+'/{0}+{1:02d}.cif'.format(pdbid, number)
+            if not redownload and keep_existing(target):
+                continue
             download_from_url(entry_url(pdbid)+'assemblies/'+name, target, gunzip=True)
 
 def read_json_from_url(url, query=None):
@@ -205,10 +222,84 @@ def read_json_from_url(url, query=None):
         request = url
     else:
         request = Request(url, data=json.dumps(query).encode('utf-8'), headers={'Content-Type': 'application/json'})
-    with closing(urlopen(request)) as r:
-        if getattr(r, 'status', 200) == 204:
-            return None
-        return json.loads(r.read().decode('utf-8'))
+    def read():
+        with closing(urlopen(request, timeout=DOWNLOAD_TIMEOUT)) as r:
+            if getattr(r, 'status', 200) == 204:
+                return None
+            return r.read()
+    document = with_retries(read, url)
+    if document is None:
+        return None
+    return json.loads(document.decode('utf-8'))
+
+def read_url(url):
+    """
+    NOV2026: Reads the whole content of a URL, waiting at most DOWNLOAD_TIMEOUT seconds for the server.
+
+    Parameters:
+    -----------
+    url : str
+        The URL to read.
+
+    Returns:
+    --------
+    content : bytes
+        The content of the URL.
+    """
+    with closing(urlopen(url, timeout=DOWNLOAD_TIMEOUT)) as r:
+        return r.read()
+
+def is_transient_error(error):
+    """
+    NOV2026: Tells whether a network error may go away if the request is repeated: a dropped or refused
+    connection, a timeout, an SSL error, a truncated response, or an HTTP 429 or 5xx answer.
+    Other HTTP errors (404 Not Found, ...) and local errors (permissions, disk full, ...) are not transient.
+
+    Parameters:
+    -----------
+    error : Exception
+        The error raised by the request.
+
+    Returns:
+    --------
+    transient : bool
+        True if the request is worth repeating.
+    """
+    if isinstance(error, HTTPError):
+        return error.code == 429 or error.code >= 500
+    # gzip raises EOFError when a compressed file without Content-Length arrives truncated
+    return isinstance(error, (URLError, ConnectionError, TimeoutError, ssl.SSLError,
+                              http.client.HTTPException, EOFError))
+
+def with_retries(request, url):
+    """
+    NOV2026: Calls request() and returns its result. If it fails with a transient error (see is_transient_error),
+    a warning is printed and the call is repeated, up to DOWNLOAD_ATTEMPTS times in all, waiting DOWNLOAD_WAIT
+    seconds before the first repetition and twice as long before each next one. The last error is raised.
+
+    Parameters:
+    -----------
+    request : callable
+        A function without arguments that does the request.
+    url : str
+        The URL requested, shown in the warnings.
+
+    Returns:
+    --------
+    result : object
+        Whatever request() returns.
+    """
+    wait = DOWNLOAD_WAIT
+    for attempt in range(1, DOWNLOAD_ATTEMPTS+1):
+        try:
+            return request()
+        except Exception as e:
+            if attempt == DOWNLOAD_ATTEMPTS or not is_transient_error(e):
+                raise
+            print('WARNING: attempt {0}/{1} to read {2} failed ({3}), retrying in {4} s'.format(
+                attempt, DOWNLOAD_ATTEMPTS, url, e, wait))
+            time.sleep(wait)
+            wait *= 2
 
 def search_csm_from_keyword(keyword, max_models=None):
     """
@@ -289,7 +380,7 @@ def csm_file_id(url):
     """
     return re.sub(r'-model_v\d+\.cif$', '', url.rsplit('/', 1)[-1])
 
-def download_csm_from_keyword(keyword, projdir=None, max_models=None):
+def download_csm_from_keyword(keyword, projdir=None, max_models=None, redownload=False):
     """
     OCT2026: Optional step. Finds computed structure models (CSMs) in RCSB PDB with a full text search
     (search_csm_from_keyword) and downloads their mmCIF files to the raw_bank of the project directory,
@@ -307,11 +398,15 @@ def download_csm_from_keyword(keyword, projdir=None, max_models=None):
         The path to the project directory where the files will be saved. If None, a message will display.
     max_models : int, optional
         The largest number of CSMs to download, best matches first. Default is None (all of them).
+    redownload : bool, optional
+        NOV2026: if False (default), a model file that is already complete in raw_bank is kept, so a run
+        that was interrupted picks up where it stopped (see is_complete_cif). If True, all are downloaded again.
 
     Returns:
     --------
     afids : list of str
-        NOV2026: the AlphaFold DB IDs of the models that were downloaded, e.g. 'AF-P60174-F1'.
+        NOV2026: the AlphaFold DB IDs of the models that were downloaded, or kept because they were
+        already complete, e.g. 'AF-P60174-F1'.
     """
     if projdir is None:
         print("Please provide a project directory ...")
@@ -329,9 +424,12 @@ def download_csm_from_keyword(keyword, projdir=None, max_models=None):
             print('Skipping {0}: no mmCIF file from AlphaFold DB'.format(csmid))
             continue
         afid = csm_file_id(url) #NOV2026
-        download_from_url(url, download_dir+'/{0}+01.cif'.format(afid))
+        # The file name comes from the URL, so the URL is looked up even when the file is kept
+        target = download_dir+'/{0}+01.cif'.format(afid)
+        if redownload or not keep_existing(target):
+            download_from_url(url, target)
         downloaded.append(afid)
-    print('{0} computed structure models were downloaded to {1}'.format(len(downloaded), download_dir))
+    print('{0} computed structure models are in {1}'.format(len(downloaded), download_dir))
     return downloaded
 
 def get_idset_from_metadata(metadata):
@@ -355,6 +453,10 @@ def get_idset_from_metadata(metadata):
     return sorted(set(idlist))
 
 #
+def is_csm_header(line):
+    """DEC2026: True for the description line of a computed structure model in the sequence file (>AF-...)."""
+    return line.startswith('>') and line[1:4].upper() == 'AF-'
+#
 def retrieve_sequence_from_PDB(keyword, mode='sequence', update=True, seqfile=None, regex=False):
     """
     Retrieves sequences or metadata from a PDB sequence file based on the keyword match.
@@ -373,6 +475,11 @@ def retrieve_sequence_from_PDB(keyword, mode='sequence', update=True, seqfile=No
     regex : bool, optional
         If True, the keyword is a Python regular expression instead, e.g. 'triose[- ]?phosphate isomerase'
         or 'hemoglobin|haemoglobin'. Default is False.
+
+    DEC2026: in mode 'metadata', the computed structure models that append_csm_sequences_to_seqres added to
+    the sequence file (>AF-...) are not searched: their names would otherwise add their sequences to the
+    reference sequences of a later search, which then downloads the PDB entries that match them, so the
+    result of a keyword would depend on the models that earlier runs downloaded.
 
     Returns:
     --------
@@ -399,7 +506,7 @@ def retrieve_sequence_from_PDB(keyword, mode='sequence', update=True, seqfile=No
                 nextline=False
             else:
                 hit = pattern.search(line)
-                if hit:
+                if hit and not (mode == 'metadata' and is_csm_header(line)):
                     if(mode=='sequence'):
                         metadata.append(prevline)
                         sequence.append(line)
@@ -475,6 +582,56 @@ def retrieve_seqfile(seqfile=None):
     download_from_url(sequrl, seqfile, gunzip=True)
     return seqfile
 #
+def is_complete_cif(path):
+    """
+    NOV2026: Tells whether a downloaded mmCIF file looks complete: it starts with 'data_' and its last
+    non-empty line is '#', as every mmCIF file of the wwPDB archive and of AlphaFold DB does.
+    download_from_url only creates the file once all of it has arrived, so a file that fails this check
+    was not written by it (e.g. it was copied, or written by an older CIFcurator version).
+
+    Parameters:
+    -----------
+    path : str
+        The path of the file.
+
+    Returns:
+    --------
+    complete : bool
+        False if the file does not exist, is empty, or looks truncated.
+    """
+    try:
+        with open(path, 'rb') as f:
+            if f.read(5) != b'data_':
+                return False
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell()-1024))
+            tail = f.read().rstrip()
+    except OSError:
+        return False
+    return tail.rsplit(b'\n', 1)[-1].strip() == b'#'
+
+def keep_existing(target):
+    """
+    NOV2026: Tells whether a file that is about to be downloaded can be kept as it is, because it is already
+    complete (see is_complete_cif). Prints what is done with it.
+
+    Parameters:
+    -----------
+    target : str
+        The path where the file would be downloaded.
+
+    Returns:
+    --------
+    keep : bool
+        True if the file is complete and does not need to be downloaded again.
+    """
+    if is_complete_cif(target):
+        print('kept {0}, already downloaded'.format(target))
+        return True
+    if os.path.exists(target):
+        print('WARNING: {0} is incomplete, downloading it again'.format(target))
+    return False
+
 def download_from_url(source, target, gunzip=False):
     """
     Downloads a file from a given URL and saves it to a specified target location.
@@ -495,9 +652,18 @@ def download_from_url(source, target, gunzip=False):
     Raises:
     -------
     ContentTooShortError
-        If fewer bytes arrive than the server's Content-Length. The data is written to
+        If fewer bytes arrive than the server's Content-Length, on every attempt. NOV2026: a failed download
+        is repeated after a transient error, up to DOWNLOAD_ATTEMPTS times in all (see with_retries).
+        The data is written to
         a staging file unique to this call, next to target, and renamed only once complete,
         so target is never left truncated, even when several calls download the same target.
+    """
+    with_retries(lambda: download_from_url_once(source, target, gunzip=gunzip), source)
+    print('wrote {0} from {1}'.format(target, source))
+
+def download_from_url_once(source, target, gunzip=False):
+    """
+    NOV2026: One attempt of download_from_url, which repeats it after a transient error. Same parameters.
     """
     # Unique name, opened with 'x' so it is never shared; unlike tempfile.mkstemp this keeps
     # the usual umask permissions, which the downloaded file inherits.
@@ -505,7 +671,7 @@ def download_from_url(source, target, gunzip=False):
     # Content-Length counts the compressed bytes, so a gzip file is checked before it is decompressed.
     unzipped = partial + '.gunzip'
     try:
-        with closing(urlopen(source)) as r:
+        with closing(urlopen(source, timeout=DOWNLOAD_TIMEOUT)) as r:
             expected = r.info().get('Content-Length')
             with open(partial, 'xb') as f:
                 shutil.copyfileobj(r,f)
@@ -523,7 +689,6 @@ def download_from_url(source, target, gunzip=False):
         for staging in (partial, unzipped):
             with suppress(FileNotFoundError):
                 os.remove(staging)
-    print('wrote {0} from {1}'.format(target, source))
 
 def append_csm_sequences_to_seqres(csm_files, seqfile):
     from CIFcurator.alignmentutils import ResnConvert
@@ -578,6 +743,11 @@ def append_csm_sequences_to_seqres(csm_files, seqfile):
             new_entries.append(f"{header}\n{seq}\n")
 
     if new_entries:
+        # DEC2026: the modification time of seqfile stays that of the PDB download, so that it still shows
+        # when the PDB sequences were downloaded (the server downloads them again after a weekly PDB release)
+        times = os.stat(seqfile) if os.path.exists(seqfile) else None
         with open(seqfile, "a", encoding="utf-8") as out_f:
             out_f.writelines(new_entries)
+        if times is not None:
+            os.utime(seqfile, ns=(times.st_atime_ns, times.st_mtime_ns))
 

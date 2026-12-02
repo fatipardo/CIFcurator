@@ -13,7 +13,9 @@ Download structural ensemble from RCSB PDB
   - Finds the reference sequences whose metadata matches the keyword, and then all the chains
     in the PDB whose sequence matches one of them.
   - Downloads the biological assemblies of those structures to {projdir}/raw_bank, one file
-    per assembly, named PDBID+NN.cif (e.g. pdb_00001aw1+01.cif).
+    per assembly, named PDBID+NN.cif (e.g. pdb_00001aw1+01.cif). Files that are already complete
+    in raw_bank are kept, so a run that was interrupted picks up where it stopped; use
+    --redownload to download them all again. A failed download is retried a few times.
   - Optional (--csm True): downloads the computed structure models (CSMs) that match the
     keyword, from AlphaFold DB, to {projdir}/raw_bank, named AFID+01.cif
     (e.g. AF-P60174-F1+01.cif). A CSM contains ONE PROTEIN CHAIN ONLY: no nucleic acids,
@@ -65,6 +67,8 @@ parser.add_argument('--seqfile', default=None,
                     help='File with the sequences of all the structures in the PDB (default: {projdir}/seqres.txt)')
 parser.add_argument('--update', action='store_true',
                     help='Download the sequence file again, even if it already exists')
+parser.add_argument('--redownload', action='store_true',
+                    help='Download the structures again, even those already complete in {projdir}/raw_bank')
 parser.add_argument('--regex', action='store_true',
                     help='Advanced: the keyword is a Python regular expression, not plain text '
                          '(with --csm True, also give --csm-keyword)')
@@ -112,11 +116,12 @@ pdb_metadata = [
 ]
 pdbids = pdbutils.get_idset_from_metadata(pdb_metadata)
 print('Downloading the biological assemblies of {0} PDB entries to {1}/raw_bank ...'.format(len(pdbids), projdir))
-pdbutils.download_pdb_from_metadata(pdb_metadata, projdir=projdir)
+pdbutils.download_pdb_from_metadata(pdb_metadata, projdir=projdir, redownload=args.redownload)
 
 if args.csm:
     csm_keyword = args.csm_keyword if args.csm_keyword is not None else keyword
-    afids = pdbutils.download_csm_from_keyword(csm_keyword, projdir=projdir, max_models=args.max_models)
+    afids = pdbutils.download_csm_from_keyword(csm_keyword, projdir=projdir, max_models=args.max_models,
+                                               redownload=args.redownload)
     csm_files = [f"{projdir}/raw_bank/{afid}+01.cif" for afid in afids if
                  os.path.exists(f"{projdir}/raw_bank/{afid}+01.cif")]
     pdbutils.append_csm_sequences_to_seqres(csm_files, seqfile)
