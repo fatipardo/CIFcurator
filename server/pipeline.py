@@ -339,7 +339,7 @@ def count_entries(keyword, seqfile, update=False):
                 if seq:
                     refs_by_length.setdefault(len(seq), set()).add(seq)
                 nextline = False
-            elif pattern.search(line):
+            elif pattern.search(line) and not pdbutils.is_csm_header(line):  # see retrieve_sequence_from_PDB
                 nextline = True
     entries = set()
     with open(seqfile) as f:
@@ -392,8 +392,10 @@ def run_molid(source_dir, target_dir, projdir, seqfile, input_file=None, exclude
     # The sequences of the computed models: Step 1 added them to the shared sequence file, but a newer copy of
     # that file (downloaded by a later job after a weekly PDB release) no longer has them, and a rerun does not
     # download again. Added again here (only those that are missing), from the models downloaded in raw_bank.
+    # Not when the sequence file is missing: that would make a file with only these sequences, which later jobs
+    # would take for the PDB sequences (the clustering then stops with a message).
     models = sorted(glob.glob(os.path.join(projdir, 'raw_bank', 'AF-*+01.cif')))
-    if models:
+    if models and os.path.isfile(seqfile):
         from CIFcurator import pdbutils
         print('Checking that the sequence file has the sequences of the {0} computed models'.format(len(models)))
         pdbutils.append_csm_sequences_to_seqres(models, seqfile)

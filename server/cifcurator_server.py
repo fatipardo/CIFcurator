@@ -448,17 +448,24 @@ class JobStore:
         return self.finish(job_id, 'cancelled', 'Cancelled by the user.')
 
     def finish(self, job_id, state, error=None):
-        """A job ended (done, failed or cancelled): set its expiry date, send the email if one was asked for."""
+        """
+        A job ended (done, failed or cancelled): set its expiry date, send the email if one was asked for.
+        Only the first end counts, and once the user cancelled a job it can only end as cancelled: when the
+        job ends by itself while it is being cancelled, cancel() and run() both call this (Copilot review, PR #242).
+        """
         now = time.time()
-        job = self.get(job_id)
-        expires = now + self.retention_days * 86400 if self.retention_days else None
-        if job.get('expires_at_most') is not None:  # a rerun: deleted with the job whose downloads it reuses
-            expires = min(expires, job['expires_at_most']) if expires else job['expires_at_most']
-        changes = {'state': state, 'finished': now, 'expires': expires}
-        if error is not None:
-            changes['error'] = error
-        job = self.update(job_id, **changes)
-        self.notify(job)
+        with self.lock:
+            job = self.get(job_id)
+            if job['state'] in ('done', 'failed', 'cancelled') or (job_id in self.cancelled and state != 'cancelled'):
+                return job
+            expires = now + self.retention_days * 86400 if self.retention_days else None
+            if job.get('expires_at_most') is not None:  # a rerun: deleted with the job whose downloads it reuses
+                expires = min(expires, job['expires_at_most']) if expires else job['expires_at_most']
+            changes = {'state': state, 'finished': now, 'expires': expires}
+            if error is not None:
+                changes['error'] = error
+            job = self.update(job_id, **changes)
+        self.notify(job)  # outside the lock: sending the email can take a while
         return job
 
     def notify(self, job):

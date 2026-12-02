@@ -218,6 +218,24 @@ class TestJobs(ServerTestCase):
         self.assertLess(time.time() - started, 30)
         self.assertEqual(self.store.get(job['id'])['state'], 'cancelled')
 
+    def test_cancel_while_the_job_ends(self):
+        # Copilot review (PR #242): the job ends by itself while it is being cancelled. Once the cancellation
+        # is accepted, the job ends as cancelled, whichever of cancel() and run() calls finish() first.
+        job = self.submit(email=ADDRESS)
+        self.store.cancelled.add(job['id'])  # what cancel() does under the lock, before it calls finish()
+        self.store.finish(job['id'], 'done')  # run(): the process had already ended
+        self.assertEqual(self.store.get(job['id'])['state'], 'queued')
+        self.store.finish(job['id'], 'cancelled', 'Cancelled by the user.')
+        self.assertEqual(self.store.get(job['id'])['state'], 'cancelled')
+        # the other order: the job was done before the user clicked Cancel
+        job = self.run_job(self.submit(email=ADDRESS))
+        finished = job['finished']
+        self.assertEqual(self.store.cancel(job['id'])['state'], 'done')
+        self.store.finish(job['id'], 'failed', 'late')
+        job = self.store.get(job['id'])
+        self.assertEqual((job['state'], job['finished']), ('done', finished))
+        self.assertEqual(len(FakeSMTP.sent), 1)  # only the done job sent an email, once
+
     def test_unfinished_jobs_fail_on_restart(self):
         job = self.submit(email=ADDRESS)
         store = srv.JobStore(os.path.join(self.tmp, 'data'), 7, self.mailer, 'https://cifcurator.example.org')
@@ -739,6 +757,13 @@ class TestModelSequencesInStep3(unittest.TestCase):
         self.assertEqual(seen[0], seen[1])
         self.assertTrue(seen[0].startswith('>101m_A'))
         self.assertEqual(re.findall(r'^>(\S+)', seen[0], re.M), ['101m_A', 'AF-P99999-F1_A', 'AF-P99999-F1_B'])
+        # Copilot review (PR #242): without a sequence file, none is made with only the models
+        os.remove(seqfile)
+        with mock.patch.object(cifcluster, 'run_clustering_pipeline', side_effect=Stop), \
+                mock.patch('sys.stdout', io.StringIO()):
+            with self.assertRaises(Stop):
+                srv.pipeline.run_molid(os.path.join(tmp, 'clean_bank'), os.path.join(tmp, 'out'), tmp, seqfile)
+        self.assertFalse(os.path.exists(seqfile))
 
 
 class TestRelativePaths(unittest.TestCase):
@@ -806,10 +831,10 @@ class TestLimits(ServerTestCase):
               '>pdb_00003abc_B mol:protein length:8  TRIOSEPHOSPHATE ISOMERASE\nWWWWWWWW\n'
               '>pdb_00004abc_A mol:protein length:8  LYSOZYME\nKVFGRCEL\n')
 
-    def count(self, keyword, max_entries):
+    def count(self, keyword, max_entries, seqres=SEQRES):
         seqfile = os.path.join(self.tmp, 'pdb_seqres.fasta')
         with open(seqfile, 'w') as f:
-            f.write(self.SEQRES)
+            f.write(seqres)
         import subprocess
         return subprocess.run([sys.executable, srv.pipeline.__file__, '_count', keyword, seqfile, '--max-entries',
                                str(max_entries)], env=srv.pipeline.package_env(), capture_output=True, text=True)
@@ -822,6 +847,13 @@ class TestLimits(ServerTestCase):
         self.assertEqual(res.returncode, 1)
         self.assertIn('matches 3 PDB entries, more than the 2 this server can curate', res.stderr)
         self.assertEqual(self.count('nothing like this', 1).returncode, 0)
+
+    def test_count_leaves_out_model_names(self):
+        # DEC2026, Copilot review (PR #242): a model added to the shared sequence file by an earlier job, named
+        # like the keyword, does not make PDB entries with its sequence count (as in CIFcurator_Download.py)
+        res = self.count('lysozyme', 5, self.SEQRES + '>AF-P99999-F1_A mol:protein length:8  LYSOZYME C\nWWWWWWWW\n')
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn('matches 1 PDB entries', res.stdout)  # 4abc only, not 3abc (sequence of the model)
 
     def test_pipeline_checks_before_download(self):
         seqfile = os.path.join(self.tmp, 'seq.fasta')

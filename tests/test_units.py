@@ -889,13 +889,39 @@ class TestCsmSequences(TempDirTestCase):
         with open(self.seqfile) as f:
             self.assertEqual(f.read(), first)
 
-    def test_models_are_not_searched_as_pdb_entries(self):
-        # Copilot review: a later keyword search that finds a model must not give 'not a PDB ID'
+    def test_download_time_is_kept(self):
+        # DEC2026, Copilot review (PR #242): adding the models does not make the sequence file look newer than the
+        # PDB download (the server compares it with the last weekly PDB release)
+        os.utime(self.seqfile, (1000000000, 1000000000))
         pdbutils.append_csm_sequences_to_seqres([self.csm], self.seqfile)
-        _, metadata = pdbutils.retrieve_sequence_from_PDB('TEST PROTEIN', mode='metadata', update=False,
-                                                          seqfile=self.seqfile)
-        self.assertIn('>AF-P99999-F1_A', [m.split()[0] for m in metadata])
+        self.assertEqual(os.path.getmtime(self.seqfile), 1000000000)
+        with open(self.seqfile) as f:
+            self.assertIn('>AF-P99999-F1_A', f.read())
+
+    def test_models_are_not_searched_as_pdb_entries(self):
+        # Copilot review: a model in metadata must give 'not a PDB ID' (CIFcurator_Download.py leaves them out)
+        pdbutils.append_csm_sequences_to_seqres([self.csm], self.seqfile)
+        with open(self.seqfile) as f:
+            metadata = [line for line in f if line.startswith('>AF-')]
+        self.assertEqual(len(metadata), 2)
         self.assertRaises(ValueError, pdbutils.get_idset_from_metadata, metadata)
+
+    def test_model_names_are_not_keyword_hits(self):
+        # DEC2026, Copilot review (PR #242): the name of a model that an earlier run added to the shared sequence
+        # file must not make its sequence a reference sequence of a later search (which would then download
+        # the PDB entries with that sequence). The model's sequence is still found by the sequence search.
+        pdbutils.append_csm_sequences_to_seqres([self.csm], self.seqfile)
+        seqs, metadata = pdbutils.retrieve_sequence_from_PDB('TEST PROTEIN', mode='metadata', update=False,
+                                                             seqfile=self.seqfile)
+        # the PDB entries named TEST PROTEIN, not the two chains of the model (named 'Test protein ...')
+        self.assertEqual([m.split()[0] for m in metadata],
+                         ['>pdb_00001aaa_A', '>pdb_00001aaa_B', '>pdb_00002bbb_A', '>pdb_00003ccc_A'])
+        self.assertEqual(len(seqs), 4)
+        seqs, metadata = pdbutils.retrieve_sequence_from_PDB('SKW', mode='sequence', update=False, seqfile=self.seqfile)
+        self.assertIn('>AF-P99999-F1_B', [m.split()[0] for m in metadata])
+        self.assertTrue(pdbutils.is_csm_header('>af-P99999-F1_A mol:protein'))
+        self.assertFalse(pdbutils.is_csm_header('>pdb_00001aff_A mol:protein length:3  AF-1 PROTEIN'))
+        self.assertFalse(pdbutils.is_csm_header('AF-LIKE SEQUENCE'))
 
 
 class TestRunScript(TempDirTestCase):

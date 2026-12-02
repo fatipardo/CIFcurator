@@ -453,6 +453,10 @@ def get_idset_from_metadata(metadata):
     return sorted(set(idlist))
 
 #
+def is_csm_header(line):
+    """DEC2026: True for the description line of a computed structure model in the sequence file (>AF-...)."""
+    return line.startswith('>') and line[1:4].upper() == 'AF-'
+#
 def retrieve_sequence_from_PDB(keyword, mode='sequence', update=True, seqfile=None, regex=False):
     """
     Retrieves sequences or metadata from a PDB sequence file based on the keyword match.
@@ -471,6 +475,11 @@ def retrieve_sequence_from_PDB(keyword, mode='sequence', update=True, seqfile=No
     regex : bool, optional
         If True, the keyword is a Python regular expression instead, e.g. 'triose[- ]?phosphate isomerase'
         or 'hemoglobin|haemoglobin'. Default is False.
+
+    DEC2026: in mode 'metadata', the computed structure models that append_csm_sequences_to_seqres added to
+    the sequence file (>AF-...) are not searched: their names would otherwise add their sequences to the
+    reference sequences of a later search, which then downloads the PDB entries that match them, so the
+    result of a keyword would depend on the models that earlier runs downloaded.
 
     Returns:
     --------
@@ -497,7 +506,7 @@ def retrieve_sequence_from_PDB(keyword, mode='sequence', update=True, seqfile=No
                 nextline=False
             else:
                 hit = pattern.search(line)
-                if hit:
+                if hit and not (mode == 'metadata' and is_csm_header(line)):
                     if(mode=='sequence'):
                         metadata.append(prevline)
                         sequence.append(line)
@@ -734,6 +743,11 @@ def append_csm_sequences_to_seqres(csm_files, seqfile):
             new_entries.append(f"{header}\n{seq}\n")
 
     if new_entries:
+        # DEC2026: the modification time of seqfile stays that of the PDB download, so that it still shows
+        # when the PDB sequences were downloaded (the server downloads them again after a weekly PDB release)
+        times = os.stat(seqfile) if os.path.exists(seqfile) else None
         with open(seqfile, "a", encoding="utf-8") as out_f:
             out_f.writelines(new_entries)
+        if times is not None:
+            os.utime(seqfile, ns=(times.st_atime_ns, times.st_mtime_ns))
 
