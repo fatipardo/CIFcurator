@@ -690,8 +690,8 @@ def clean_reference_json(data):
     if not isinstance(sequences, dict) or not sequences:
         raise InputError('The reference sequences file must be a JSON object {"chain ID": "sequence", ...}.')
     for chid, seq in sequences.items():
-        if not isinstance(seq, str) or not seq.strip() or not chid.strip():
-            raise InputError('In the reference sequences file, chain {0!r} needs a sequence (text).'.format(chid))
+        if not isinstance(seq, str) or not seq.strip() or not re.fullmatch(r'[A-Za-z0-9]+', chid):
+            raise InputError('Chain {0!r} needs a non-empty sequence and an ID containing only letters and digits.'.format(chid))
     return json.dumps(sequences, indent=4) + '\n'
 
 
