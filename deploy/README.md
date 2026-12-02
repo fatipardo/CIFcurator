@@ -1,4 +1,4 @@
-# Running the CIFcurator server on a cloud server (test / demo)
+# Running the CIFcurator server on a cloud server
 
 Everything needed to put the CIFcurator server (`../server/`) on a small rented Linux server, with
 HTTPS, so that other people can use it from their web browser:
@@ -19,33 +19,12 @@ only for a new dependency (a line in `environment-server.yml`) or a new server o
 
 ## 1. Rent a server
 
-Any provider works. For example Hetzner Cloud (cheapest) or DigitalOcean:
-
-- **Image:** Ubuntu 24.04
-- **Size:** 4-8 vCPU, **16 GB RAM**, 160 GB disk (e.g. Hetzner CX42/CPX41, about 20-30 USD a month;
-  DigitalOcean 4 vCPU / 16 GB, about 85 USD a month). A job can need 9 GB or more, and about
-  1 GB of disk (kept 7 days). Billed by the hour: delete the server after the
-  demo and you only pay for the days it existed.
-- **SSH key:** add yours when creating the server (no password login).
-
-The provider shows the server's IP address, e.g. `203.0.113.7`. Then:
-
-```bash
-ssh root@203.0.113.7
-```
-
 ## 2. Put the code on the server
 
 Either clone it from GitHub (if the server code is on a branch there):
 
 ```bash
 git clone -b <branch> https://github.com/fatipardo/CIFcurator.git /opt/CIFcurator
-```
-
-or copy your checkout from your computer (from the folder that holds `server/` and `deploy/`):
-
-```bash
-rsync -a --exclude server/server_data --exclude tests/.cache --exclude '__pycache__' ./ root@203.0.113.7:/opt/CIFcurator/
 ```
 
 ## 3. Start it
@@ -56,7 +35,7 @@ sudo bash setup.sh
 ```
 
 It takes about 5-10 minutes the first time (installing the conda packages). At the end it prints the
-address, e.g. **https://203-0-113-7.sslip.io**. sslip.io turns the IP address into a name, so the
+address, sslip.io turns the IP address into a name, so the
 server gets a real HTTPS certificate without buying a domain. The first job also downloads the PDB
 sequence file (about 400 MB, once a week).
 
@@ -102,16 +81,4 @@ df -h /; free -h                     # disk and memory
 
 The jobs are in the volume: `docker compose exec cifcurator ls /data/jobs`.
 
-## When the demo is over
 
-Delete the server in the provider's web page (this deletes the jobs too). Nothing else to clean up.
-
-## Notes
-
-- Docker opens ports 80 and 443 itself; the firewall (`ufw`) closes everything else. Port 8000 of the
-  CIFcurator server is not reachable from outside: only Caddy talks to it.
-- The server runs as an unprivileged user inside the container. Security updates of Ubuntu are
-  installed automatically (`unattended-upgrades`). For a newer Caddy, change its version in
-  `docker-compose.yml`, then `docker compose pull caddy && docker compose up -d`.
-- Before a public (non-demo) server: per-person limits on queued jobs, a privacy/terms note, and,
-  on a Stanford address, Stanford's security review.
