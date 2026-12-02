@@ -803,7 +803,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ['api', 'rerun-plan']:
                 return self.submit(dry_run=True)
             if len(parts) == 4 and parts[:2] == ['api', 'jobs'] and parts[3] == 'cancel':
-                return self.send_json(self.store.cancel(parts[2]))
+                self.store.cancel(parts[2])
+                return self.send_json(self.store.status(parts[2]))
         except KeyError:
             return self.send_error_json(HTTPStatus.NOT_FOUND, 'No such job.')
         except InputError as err:
