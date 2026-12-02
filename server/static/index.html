@@ -351,10 +351,12 @@ function showJob(id) {
 async function refresh() {
   clearTimeout(timer);
   if (!currentJob) return;
+  const requestedJob = currentJob;
   let job;
   try {
-    const res = await fetch('/api/jobs/' + currentJob);
+    const res = await fetch('/api/jobs/' + requestedJob);
     job = await res.json();
+    if (currentJob !== requestedJob) return;
     if (res.status === 404) {
       $('job-title').textContent = 'No job with this number';
       $('job-number-box').hidden = true;
@@ -364,6 +366,7 @@ async function refresh() {
     }
     if (!res.ok) throw new Error(job.error);
   } catch (err) {
+    if (currentJob !== requestedJob) return;
     $('job-error').textContent = 'Cannot reach the server: ' + err.message;
     timer = setTimeout(refresh, 5000);
     return;
