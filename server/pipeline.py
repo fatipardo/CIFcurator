@@ -205,12 +205,12 @@ class Pipeline:
         matched, not_found = match_structures(self.exclude, files)
         self.excluded_files = matched
         kept = len(files) - len(matched)
-        lines = ['Structures left out of Steps 3-5 (they are still in clean_bank):']
-        lines += ['  ' + f for f in matched] or ['  none']
+        lines = ['# Structures left out of Steps 3-5 (they are still in clean_bank):']
+        lines += ['  ' + f for f in matched] or ['#  none']
         if not_found:
-            lines += ['', 'WARNING: these names match no downloaded structure, so nothing was left out for them:']
+            lines += ['', '# WARNING: these names match no downloaded structure, so nothing was left out for them:']
             lines += ['  ' + name for name in not_found]
-        lines += ['', '{0} of the {1} structures of clean_bank go on to Step 3.'.format(kept, len(files))]
+        lines += ['', '# {0} of the {1} structures of clean_bank go on to Step 3.'.format(kept, len(files))]
         text = '\n'.join(lines) + '\n'
         for path in (log_path, os.path.join(self.projdir, 'excluded_structures.txt')):
             with open(path, 'w') as f:
