@@ -52,10 +52,24 @@ FAKE_PIPELINE = textwrap.dedent('''
     os.makedirs(os.path.join(projdir, 'standard_MolID_bank'), exist_ok=True)
     with open(os.path.join(projdir, 'input_file.txt'), 'w') as f:
         f.write('PROTEIN:A\\n')
+    # The record of the steps: 'fail' fails in Step 3, 'fail4' in Step 4 (the earlier steps done or reused)
+    order = ['download', 'exclude', 'molid', 'chainid', 'residueid', 'zip']
+    failed = {'nodownload': 'download', 'fail': 'molid', 'fail4': 'chainid'}.get(keyword)
+    first = order.index(start) if start else 0
+    steps, state = [], None
+    for i, key in enumerate(order):
+        if state in ('failed', 'pending'):
+            state = 'pending'
+        elif key == failed:
+            state = 'failed'
+        elif i < first:
+            state = 'reused'
+        else:
+            state = 'skipped' if key == 'exclude' else 'done'
+        steps.append({'key': key, 'title': key, 'state': state, 'finished': 1000.0})
     with open(os.path.join(projdir, 'logs', 'steps.json'), 'w') as f:
-        download = 'failed' if keyword == 'nodownload' else 'reused' if start else 'done'
-        json.dump({'steps': [{'key': 'download', 'title': 'Step 1', 'state': download, 'finished': 1000.0}]}, f)
-    if keyword in ('fail', 'nodownload'):
+        json.dump({'steps': steps}, f)
+    if failed:
         with open(os.path.join(projdir, 'logs', 'error.txt'), 'w') as f:
             f.write('Step 3 failed: fake error')
         sys.exit(1)
@@ -177,6 +191,32 @@ class TestJobs(ServerTestCase):
         self.store.cancel(job['number'].lower().replace('-', ' '))
         self.assertEqual(self.store.get(job['id'])['state'], 'cancelled')
         self.assertIsNone(self.store.status(job['id'])['queue_position'])
+
+    def test_cancel_before_run(self):
+        # Copilot review (PR #242): cancelled after the worker took the job from the queue, before run()
+        job = self.submit()
+        self.store.queue.get_nowait()
+        self.store.cancel(job['id'])
+        self.store.run(job['id'])
+        self.assertEqual(self.store.get(job['id'])['state'], 'cancelled')
+        self.assertFalse(os.path.exists(self.store.path(job['id'], 'pipeline.log')))
+
+    def test_cancel_while_the_process_starts(self):
+        # Copilot review (PR #242): cancelled after the process started, before run() registered it: the
+        # process is stopped, the job stays cancelled
+        job = self.submit('slow')
+        self.store.queue.get_nowait()
+        popen = srv.subprocess.Popen
+
+        def start_then_cancel(*args, **kwargs):
+            proc = popen(*args, **kwargs)
+            self.store.cancel(job['id'])
+            return proc
+        started = time.time()
+        with mock.patch.object(srv.subprocess, 'Popen', side_effect=start_then_cancel):
+            self.store.run(job['id'])
+        self.assertLess(time.time() - started, 30)
+        self.assertEqual(self.store.get(job['id'])['state'], 'cancelled')
 
     def test_unfinished_jobs_fail_on_restart(self):
         job = self.submit(email=ADDRESS)
@@ -454,6 +494,21 @@ class TestRerun(ServerTestCase):
         self.assertTrue(self.store.status(parent['id'])['can_rerun'])
         self.assertEqual(self.plan(parent, keyword='fail', input_file=self.INPUT)['start_step'], 'molid')
 
+    def test_rerun_after_a_failed_step(self):
+        # Copilot review (PR #242): a rerun must not start after the step that failed (its output is partial)
+        parent = self.parent(keyword='fail4')
+        self.assertEqual(parent['state'], 'failed')
+        plan = self.plan(parent, keyword='fail4', threshold=70)
+        self.assertEqual((plan['start_step'], plan['allowed_steps']), ('chainid', ['exclude', 'molid', 'chainid']))
+        self.assertIn('did not finish Step 4', plan['message'])
+        self.assertIn('did not finish Step 4', self.plan(parent, keyword='fail4', start_step='residueid')['error'])
+        # Nothing changed: the rerun starts from the failed step by itself
+        self.assertEqual(self.plan(parent, keyword='fail4')['start_step'], 'chainid')
+        # A change before the failed step still starts there
+        self.assertEqual(self.plan(parent, keyword='fail4', input_file=self.INPUT)['start_step'], 'molid')
+        # A job that finished every step: any step
+        self.assertEqual(self.plan(self.parent(), start_step='residueid')['start_step'], 'residueid')
+
     def test_rerun_shares_downloads(self):
         parent = self.parent()
         job, plan = self.rerun(parent, threshold=70)
@@ -624,10 +679,66 @@ class TestPipelineRerun(unittest.TestCase):
         self.assertEqual(p.status['exclude']['state'], 'skipped')
         self.assertEqual(ran, ['molid', 'chainid', 'residueid'])
 
+    def test_first_unfinished_step(self):
+        first = srv.pipeline.first_unfinished_step
+        self.assertIsNone(first({'download': 'done', 'exclude': 'skipped', 'molid': 'done', 'chainid': 'reused',
+                                 'residueid': 'done'}))
+        self.assertEqual(first({'download': 'done', 'exclude': 'skipped', 'molid': 'done', 'chainid': 'failed'}), 'chainid')
+        self.assertEqual(first({'download': 'done', 'exclude': 'done', 'molid': 'running'}), 'molid')
+
+    def test_no_start_after_a_failed_step(self):
+        # Copilot review (PR #242): --reuse-from a run whose Step 4 failed cannot start from Step 5
+        steps = [{'key': k, 'state': s} for k, s in (('download', 'done'), ('exclude', 'skipped'), ('molid', 'done'),
+                                                     ('chainid', 'failed'), ('residueid', 'pending'))]
+        with open(os.path.join(self.old, 'logs', 'steps.json'), 'w') as f:
+            json.dump({'steps': steps}, f)
+        new = os.path.join(self.tmp, 'new')
+        with mock.patch('sys.stderr', io.StringIO()) as err, self.assertRaises(SystemExit):
+            srv.pipeline.main(['kw', '--projdir', new, '--start-step', 'residueid', '--reuse-from', self.old])
+        self.assertIn('did not finish the step chainid', err.getvalue())
+        self.assertFalse(os.path.exists(new))  # nothing linked
+
     def test_missing_downloads(self):
         shutil.rmtree(os.path.join(self.old, 'clean_bank'))
         with self.assertRaises(srv.pipeline.StepFailed):
             self.run_from('molid')
+
+
+class TestModelSequencesInStep3(unittest.TestCase):
+    """Copilot review (PR #242): a rerun from Step 3 of a job with computed models, after a newer sequence file
+    (weekly PDB release) replaced the one to which Step 1 added the model sequences."""
+
+    def test_added_again(self):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import _support  # noqa: F401  (CIFcurator from this checkout's src/)
+        from test_units import CSM_FILE
+        from CIFcurator import cifcluster
+        tmp = tempfile.mkdtemp(prefix='cifc-csm-step3-')
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        for bank in ('raw_bank', 'clean_bank'):
+            os.makedirs(os.path.join(tmp, bank))
+            with open(os.path.join(tmp, bank, 'AF-P99999-F1+01.cif'), 'w') as f:
+                f.write(CSM_FILE)
+        seqfile = os.path.join(tmp, 'pdb_seqres.fasta')
+        with open(seqfile, 'w') as f:  # the new copy: PDB entries only
+            f.write('>101m_A mol:protein length:3  MYOGLOBIN\nMVL\n')
+
+        class Stop(Exception):
+            pass
+        seen = []
+
+        def clustering(filelist, projdir, seqres_file):
+            with open(seqres_file) as f:
+                seen.append(f.read())
+            raise Stop
+        with mock.patch.object(cifcluster, 'run_clustering_pipeline', side_effect=clustering), \
+                mock.patch('sys.stdout', io.StringIO()):
+            for _ in range(2):  # twice: the sequences are not added again when they are there
+                with self.assertRaises(Stop):
+                    srv.pipeline.run_molid(os.path.join(tmp, 'clean_bank'), os.path.join(tmp, 'out'), tmp, seqfile)
+        self.assertEqual(seen[0], seen[1])
+        self.assertTrue(seen[0].startswith('>101m_A'))
+        self.assertEqual(re.findall(r'^>(\S+)', seen[0], re.M), ['101m_A', 'AF-P99999-F1_A', 'AF-P99999-F1_B'])
 
 
 class TestRelativePaths(unittest.TestCase):

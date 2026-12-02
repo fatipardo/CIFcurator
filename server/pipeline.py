@@ -28,7 +28,9 @@ Steps, all written inside projdir:
 Rerun from a later step (--start-step): the steps before it are not run again, their output
 already in projdir is used (state "reused"). With --reuse-from, that output is first taken from the
 project directory of an earlier run by hard links (no copy, no extra space; the earlier run is not
-changed, as no step writes into the files it reads). Everything else must match the earlier run
+changed, as no step writes into the files it reads). The earlier run must have finished every step
+before --start-step (a step that failed or was stopped left no usable output for the next ones).
+Everything else must match the earlier run
 (same keyword and computed-model options); the list of structures to leave out is that of the
 earlier run unless the rerun starts from the exclusion step.
 
@@ -387,6 +389,14 @@ def run_molid(source_dir, target_dir, projdir, seqfile, input_file=None, exclude
         print('Leaving out {0} structures: {1}'.format(len(exclude), ', '.join(sorted(exclude))))
     if not filelist:
         sys.exit('No CIF file in {0}'.format(source_dir) + (' after leaving out the excluded structures' if exclude else ''))
+    # The sequences of the computed models: Step 1 added them to the shared sequence file, but a newer copy of
+    # that file (downloaded by a later job after a weekly PDB release) no longer has them, and a rerun does not
+    # download again. Added again here (only those that are missing), from the models downloaded in raw_bank.
+    models = sorted(glob.glob(os.path.join(projdir, 'raw_bank', 'AF-*+01.cif')))
+    if models:
+        from CIFcurator import pdbutils
+        print('Checking that the sequence file has the sequences of the {0} computed models'.format(len(models)))
+        pdbutils.append_csm_sequences_to_seqres(models, seqfile)
     cifcluster.run_clustering_pipeline(filelist, projdir, seqfile)
     cluster_pdbchids, outlier_case_entries = cifcluster.finding_problematic_cluster_results(projdir + '/clustering_storage/')
 
@@ -497,6 +507,18 @@ def step_states(projdir):
             return {s['key']: s['state'] for s in json.load(f)['steps']}
     except (OSError, ValueError, KeyError, TypeError):
         return {}
+
+
+def first_unfinished_step(states):
+    """
+    The first step of RERUN_STEPS that a run (its {step key: state}, see step_states) did not finish: it
+    failed, was stopped or never ran, so the steps after it have no output, or a partial one. A rerun
+    must start from it at the latest. None if every one finished (done, reused or skipped).
+    """
+    for key in RERUN_STEPS:
+        if states.get(key) not in ('done', 'reused', 'skipped'):
+            return key
+    return None
 
 
 def read_name_list(text):
@@ -678,9 +700,17 @@ def main(argv=None):
     if a.exclude_file:
         with open(a.exclude_file) as f:
             exclude = read_name_list(f.read())
-    if a.reuse_from:
-        if step_states(a.reuse_from).get('download') not in ('done', 'reused'):
+    if a.start_step:
+        # The earlier run: --reuse-from, or projdir itself (if it has a record of its steps)
+        source = a.reuse_from or a.projdir
+        states = step_states(source)
+        if a.reuse_from and states.get('download') not in ('done', 'reused'):
             parser.error('the download step of {0} did not finish, so there is nothing to reuse'.format(a.reuse_from))
+        unfinished = first_unfinished_step(states) if states else None
+        if unfinished and RERUN_STEPS.index(a.start_step) > RERUN_STEPS.index(unfinished):
+            parser.error('the run in {0} did not finish the step {1}, so its output cannot be reused: use --start-step {1} '
+                         'or earlier'.format(source, unfinished))
+    if a.reuse_from:
         reuse_outputs(os.path.abspath(a.reuse_from), os.path.abspath(a.projdir), a.start_step)
     seqfile = a.seqfile or os.path.join(SERVER_DIR, 'server_data', 'pdb_seqres.fasta')
     os.makedirs(os.path.dirname(os.path.abspath(seqfile)), exist_ok=True)

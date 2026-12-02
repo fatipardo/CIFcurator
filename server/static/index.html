@@ -194,7 +194,7 @@
 </main>
 <script>
 const $ = id => document.getElementById(id);
-let currentJob = null, currentData = null, timer = null, planTimer = null, config = {show_recent_jobs: false, retention_days: 7};
+let currentJob = null, currentData = null, timer = null, planTimer = null, planRequest = 0, config = {show_recent_jobs: false, retention_days: 7};
 
 function fmtTime(t) { return t ? new Date(t * 1000).toLocaleString() : ''; }
 function fmtDuration(s) {
@@ -249,6 +249,8 @@ $('form').addEventListener('input', schedulePlan);
 $('form').addEventListener('change', schedulePlan);
 
 async function updatePlan() {
+  // Only the answer to the latest request is shown: an earlier one (for inputs since changed) may arrive later
+  const request = ++planRequest;
   const rerun = !!$('parent').value.trim();
   $('rerun-options').hidden = $('rerun-banner').hidden = !rerun;
   $('form-title').textContent = rerun ? 'Change and rerun' : 'New curation';
@@ -260,7 +262,8 @@ async function updatePlan() {
     const res = await fetch('/api/rerun-plan', {method: 'POST', body: new FormData($('form'))});
     plan = await res.json();
   } catch (err) { return; }
-  if (!$('parent').value.trim()) return;  // cleared meanwhile
+  if (request !== planRequest) return;  // the inputs changed (or the rerun was cleared) meanwhile
+  if (!$('parent').value.trim()) return;  // being cleared (the next request is not sent yet)
   if (plan.allowed_steps) {
     for (const o of $('start_step').options)
       o.disabled = o.value !== '' && !plan.allowed_steps.includes(o.value);

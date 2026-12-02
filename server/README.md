@@ -107,6 +107,12 @@ be changed and run again without downloading the structures again:
    exclusion step and Steps 3-5; the input file -> Step 3; the reference sequences -> Step 4; the
    threshold -> Step 5. **Step to start from** (Advanced Options) can choose an earlier step, never a
    later one (it would ignore the change). If nothing changed, choose a step to run it again as it is.
+   If the earlier job failed (or was cancelled or stopped) in Steps 3-5, the rerun starts from that step
+   at the latest, even when nothing changed, as the step left no usable output for the next ones.
+
+With computed models, Step 3 adds their sequences to the PDB sequence file again if they are missing
+(a newer copy of the file, downloaded after a weekly PDB release, no longer has them), so a rerun from
+Step 3 or the exclusion step clusters them as the earlier job did.
 
 The rerun is a **new job with its own job number**; the earlier job and its results are not changed.
 The steps not run again show as *reused*. The rerun shares the downloaded structures (and the output of

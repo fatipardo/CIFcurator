@@ -67,6 +67,7 @@ RERUN_WARNING_SECONDS = 86400  # warn when a rerun would be deleted in less than
 # What each step a rerun can start from is called in the messages
 STEP_NAMES = {'exclude': 'the step that leaves structures out (then Steps 3-5)', 'molid': 'Step 3',
               'chainid': 'Step 4', 'residueid': 'Step 5'}
+RERUN_INDEX = {key: i for i, key in enumerate(pipeline.RERUN_STEPS)}
 CHANGE_NAMES = {'exclude': 'the structures to leave out', 'molid': 'the input file for chain names',
                 'chainid': 'the reference sequences', 'residueid': 'the occupancy threshold'}
 # Files of a job that users may want to edit and upload again in a rerun (also when the job failed)
@@ -236,7 +237,7 @@ class JobStore:
         self.job_timeout = job_timeout_hours * 3600 if job_timeout_hours else None  # seconds (None: no limit)
         self.mailer = mailer or Mailer()
         self.public_url = public_url
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()  # re-entrant: run() and cancel() call update() while they hold it
         self.queue = queue.Queue()
         self.current = None  # (job_id, Popen) of the running job
         self.cancelled = set()
@@ -316,7 +317,8 @@ class JobStore:
                 if self.retention_days else '')}
         if job['state'] in ('queued', 'running'):
             return {'error': 'The earlier job has not ended yet. Wait until it ends to change and rerun it.'}
-        if pipeline.step_states(self.path(parent_id, 'project')).get('download') not in ('done', 'reused'):
+        states = pipeline.step_states(self.path(parent_id, 'project'))
+        if states.get('download') not in ('done', 'reused'):
             return {'error': 'The earlier job did not finish downloading the structures, so there is nothing to reuse. '
                              'Clear "Start from an earlier job" to run a new job.'}
         if job.get('expires') and job['expires'] <= now:
@@ -342,14 +344,24 @@ class JobStore:
         if threshold != job['threshold']:
             changed.append('residueid')
         auto = changed[0] if changed else None
-        allowed = pipeline.RERUN_STEPS[:pipeline.RERUN_STEPS.index(auto) + 1] if auto else list(pipeline.RERUN_STEPS)
+        # A step the earlier job did not finish (it failed, or the job was cancelled or stopped) left no output, or
+        # a partial one, for the steps after it: the rerun must start from that step at the latest
+        unfinished = pipeline.first_unfinished_step(states)
+        limited = unfinished is not None and (auto is None or RERUN_INDEX[unfinished] < RERUN_INDEX[auto])
+        if limited:
+            auto = unfinished
+        allowed = pipeline.RERUN_STEPS[:RERUN_INDEX[auto] + 1] if auto else list(pipeline.RERUN_STEPS)
         plan = {'parent': parent_id, 'auto_step': auto, 'allowed_steps': allowed, 'changed': changed,
                 'expires': job.get('expires'), 'downloaded': self.download_time(parent_id),
                 'parent_has_input_file': old_input is not None, 'parent_has_reference_json': old_reference is not None,
                 'input_file': input_file, 'reference_json': reference_json}
         if start_step and start_step not in allowed:
-            plan['error'] = ('You changed {0}, which {1} uses: the rerun must start from {1} or earlier, otherwise the '
-                             'change would be ignored.'.format(CHANGE_NAMES[auto], STEP_NAMES[auto]))
+            if limited:
+                plan['error'] = ('The earlier job did not finish {0}, so there is no output of it to reuse: the rerun must '
+                                 'start from {0} or earlier.'.format(STEP_NAMES[auto]))
+            else:
+                plan['error'] = ('You changed {0}, which {1} uses: the rerun must start from {1} or earlier, otherwise the '
+                                 'change would be ignored.'.format(CHANGE_NAMES[auto], STEP_NAMES[auto]))
             return plan
         step = start_step or auto
         if step is None:
@@ -358,6 +370,8 @@ class JobStore:
             return plan
         plan['start_step'] = step
         plan['message'] = 'This will rerun from {0}; downloads are reused.'.format(STEP_NAMES[step])
+        if limited:
+            plan['message'] += ' (The earlier job did not finish {0}, so the rerun cannot start later.)'.format(STEP_NAMES[auto])
         if job.get('expires'):
             plan['message'] += (' Like the earlier job, its results will be deleted on {0}.'.format(fmt_utc(job['expires'])))
             if job['expires'] - now < RERUN_WARNING_SECONDS:
@@ -418,10 +432,12 @@ class JobStore:
 
     def cancel(self, job_id):
         job_id = normalize_job_id(job_id)
-        job = self.get(job_id)
-        if job['state'] not in ('queued', 'running'):
-            return job
+        # Under the lock, so that run() either sees the cancellation before it starts the job, or has already
+        # registered the job's process (then stopped here), or stops the process itself as soon as it registers it
         with self.lock:
+            job = self.get(job_id)
+            if job['state'] not in ('queued', 'running'):
+                return job
             self.cancelled.add(job_id)
             current = self.current
         if current and current[0] == job_id:
@@ -519,7 +535,10 @@ class JobStore:
                 self.finish(job_id, 'failed', 'Server error: {0}'.format(err))
 
     def run(self, job_id):
-        job = self.update(job_id, state='running', started=time.time())
+        with self.lock:
+            if job_id in self.cancelled:  # cancelled after the worker took it from the queue
+                return
+            job = self.update(job_id, state='running', started=time.time())
         cmd = [sys.executable, PIPELINE_SCRIPT, job['keyword'],
                '--projdir', self.path(job_id, 'project'), '--seqfile', self.seqfile,
                '--threshold', str(job['threshold']), '--zip', self.path(job_id, job['zip_name'])]
@@ -543,6 +562,12 @@ class JobStore:
                                     stdin=subprocess.DEVNULL, start_new_session=True)
             with self.lock:
                 self.current = (job_id, proc)
+                cancelled = job_id in self.cancelled  # while the process started: cancel() saw no process to stop
+            if cancelled:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
             try:
                 proc.wait(timeout=self.job_timeout)
             except subprocess.TimeoutExpired:

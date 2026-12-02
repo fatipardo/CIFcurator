@@ -31,12 +31,15 @@ git clone -b <branch> https://github.com/fatipardo/CIFcurator.git /opt/CIFcurato
 
 ```bash
 cd /opt/CIFcurator/deploy
-sudo bash setup.sh
+sudo bash setup.sh                            # address from the public IP address, with sslip.io
+sudo bash setup.sh cifcurator.stanford.edu    # or: the server's host name (its DNS record must point to it)
 ```
 
 It takes about 5-10 minutes the first time (installing the conda packages). At the end it prints the
-address, sslip.io turns the IP address into a name, so the
-server gets a real HTTPS certificate without buying a domain. The first job also downloads the PDB
+address. Without a host name, `setup.sh` looks up the server's public IP address (the address of its
+network interface is often a private one on cloud VMs) and sslip.io turns it into a name, so the
+server gets a real HTTPS certificate without buying a domain. If the IP address it prints is wrong:
+`sudo rm .env` and `sudo bash setup.sh <public IP address>`. The first job also downloads the PDB
 sequence file (about 400 MB, once a week).
 
 ## Settings (`.env`)
@@ -64,7 +67,10 @@ bash update.sh
 ```
 
 A job that is queued or running when the server restarts fails, so `update.sh` stops if there is one
-(`bash update.sh --force` to restart anyway). Jobs, results and the PDB sequence file are kept (Docker
+(`bash update.sh --force` to restart anyway). It builds the new image first, while the server keeps
+running, and only then counts the jobs, just before the restart: a job submitted during the build is
+not lost. If it stopped because of a job, running it again later restarts within seconds (the image is
+already built). Jobs, results and the PDB sequence file are kept (Docker
 volume `cifcurator-data`). A new Python package or tool: add it to `environment-server.yml`, then
 `update.sh`.
 
