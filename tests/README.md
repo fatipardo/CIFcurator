@@ -14,6 +14,7 @@ to be installed. They do need its dependencies (biopython, numpy, ...).
 | File | What | Needs |
 | --- | --- | --- |
 | `test_units.py` | Pure functions: residue-name conversion, gap percentages, alignment scoring, seqres search, CIF cleaning (including the OCT2026 path fix), the CIF writers of Steps 3-5, the clustering (including computed models), input-file generation (also regenerated after option 3), input-file reading and polymer chain renaming (option 5) of Step 3, the model sequences added to the sequence file, project directories, the options of `CIFcurator_Download.py` (downloads mocked) | nothing (offline, a few s); one test uses `mmseqs` if it is on `PATH` |
+| `test_analysis.py` | NOV2026: `CIFcurator_analysis.py` and its modules (point extraction, position sets and outliers, rigid core and rigid bodies, PCA and DBSCAN, domain table), on synthetic two-domain structures; the summary mode runs offline from a cached API answer | nothing (offline, ~10 s); the rigid-body tests need `networkx` |
 | `test_pipeline.py` | The full workflow, Steps 1 -> 5, on live PDB data, and `CIFcurator_Download.py` | network, `mmseqs` (MMseqs2) and `muscle` (v5) on `PATH` |
 
 Steps 1 and 2 of the pipeline test are the two parts of Step 1 (download, then clean), which users run with
