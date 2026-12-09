@@ -66,6 +66,18 @@ This is also the last step! You have a curated dataset!
 
 > **Note:** There are more advanced curation steps and analysis that we will cover in future releases.
 
+### Analysis of the curated dataset
+
+Run `CIFcurator_analysis.py` in the terminal. It runs without asking for input and writes a PDF report and CSV tables to the output directory. Run `CIFcurator_analysis.py summary -h` or `CIFcurator_analysis.py common -h` to see all the options.
+
+- `summary`: overview of any bank (organism, evolutionary domain, resolution, year and method of every structure, from the RCSB PDB Data API; an internet connection is needed the first time). Organisms missing from the domain table are listed in `unclassified_organisms.csv`; add them to a table of your own and pass it with `--domains`.
+
+> CIFcurator_analysis.py summary ./TIM/raw_bank ./TIM/SUMMARY
+
+- `common`: structural analysis of the residue bank of Step 5, with one point per residue (CA, C1'). It finds the rigid core and the rigid bodies of the ensemble, and runs a PCA of the structures, either after superposition (`--pca superpose`) or of all pairwise distances (`--pca distance`, better for proteins with several rigid bodies, such as Cas9). The structures are clustered with DBSCAN, and the PCA plots are coloured by cluster and by origin (PDB or AlphaFold).
+
+> CIFcurator_analysis.py common ./TIM/resid_bank ./TIM/ANALYSIS --pca superpose
+
 ## Other tools
 
 [Check project mini tutorial](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/CheckProject_CheckCreateDelete.ipynb). This mini tutorial can be run after doing step 1. `Check_project` checks if a directory has been created, if not it creates the directory and an info.txt file with the creation date. 
@@ -112,7 +124,7 @@ Ensuring you have the pre-requisites will facilitate the installation process!
 
 > CIFcurator_Download.py -h
 
-- The scripts (`CIFcurator_Download.py`, `CIFcurator_MolID.py`, `CIFcurator_ChainStandardization.py` and `CIFcurator_ResidueStandardization.py`) are installed by `pip install .`, and can be run from any directory while the environment is active.
+- The scripts (`CIFcurator_Download.py`, `CIFcurator_MolID.py`, `CIFcurator_ChainStandardization.py`, `CIFcurator_ResidueStandardization.py` and `CIFcurator_analysis.py`) are installed by `pip install .`, and can be run from any directory while the environment is active.
 - The option `-h` prints the help of each script.
 
 5. Running notebook:

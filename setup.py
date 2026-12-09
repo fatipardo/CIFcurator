@@ -93,6 +93,7 @@ def git_version():
 
 metadata['packages']     = ['CIFcurator']
 metadata['package_dir']  = {'CIFcurator' :         'src'}
+metadata['package_data'] = {'CIFcurator' :         ['data/*.json']}   # NOV2026: organism -> domain table (CIFcurator_analysis.py)
 metadata['ext_modules']  = []
 metadata['scripts']      = [s for s in glob('scripts/*') if not s.endswith('__.py')]
 metadata['python_requires'] = '>=3.11'
