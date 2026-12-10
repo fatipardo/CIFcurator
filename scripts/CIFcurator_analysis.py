@@ -516,7 +516,8 @@ def compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, oc
     clusters, X_scaled = pcautils.dbscan_clusters(scores[:, :npc], eps=args.eps, min_samples=args.min_samples,
                                                   scale=args.dbscan_scale, norm=norm)
     kdist = os.path.join(args.outdir, 'pca', 'k_distance.png')
-    fig = pcautils.plot_k_distance(X_scaled, max(1, args.min_samples - 1), args.eps, unit=eps_unit(args))
+    fig = pcautils.plot_k_distance(X_scaled, min(len(X_scaled) - 1, max(1, args.min_samples - 1)), args.eps,
+                                   unit=eps_unit(args))
     fig.savefig(kdist, dpi=150)
     plt.close(fig)
     n_noise = int((clusters == -1).sum())
