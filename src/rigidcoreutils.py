@@ -19,6 +19,7 @@ MIN_FIT = 40          # core points a structure needs before it can be superpose
 MIN_CORE = 30         # refuse to shrink the core below this (and below MIN_FIT, see superposition_core)
 SWEEPS = 4            # superposition/trim sweeps per cutoff
 MIN_PAIR_OBS = 100    # ceiling; scaled down for banks smaller than this
+MIN_PAIR_STRUCTURES = 10  # DEC2026: floor of min_pair_obs; with fewer structures the rigid-body analysis is skipped
 SCAN_CUTOFFS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
 MIN_CLIQUE = 50       # smallest clique enumerated when looking for rigid bodies
 MAX_BODIES = 6
@@ -75,15 +76,22 @@ def superposition_core(X, kinds, eligible, verbose=True):
     occ = have.sum(0)
     is_protein = np.array([k == 'protein' for k in kinds], dtype=bool)
     core = eligible & is_protein & (occ >= SEED_OCC * ns)
+    seed_kind = 'protein'
     if core.sum() < MIN_FIT:
-        raise ValueError('only {0} protein positions are present in 90% of the structures; the superposition '
-                         'needs at least {1}'.format(int(core.sum()), MIN_FIT))
+        # DEC2026: banks without enough protein (e.g. RNA only) are seeded with their nucleic-acid positions
+        nucleic_seed = eligible & ~is_protein & (occ >= SEED_OCC * ns)
+        if nucleic_seed.sum() >= MIN_FIT:
+            core, seed_kind = nucleic_seed, 'nucleic'
+        else:
+            raise ValueError('only {0} protein and {1} nucleic-acid positions are present in 90% of the structures; '
+                             'the superposition needs at least {2} of one kind'.format(
+                                 int(core.sum()), int(nucleic_seed.sum()), MIN_FIT))
     target = X[int(np.argmax(have[:, core].sum(1)))].copy()
     fitted = np.full_like(X, np.nan)
     was_fitted = np.zeros(ns, bool)
     spread = np.full(X.shape[1], np.nan)
     if verbose:
-        print('seed core: {0} protein positions'.format(int(core.sum())))
+        print('seed core: {0} {1} positions'.format(int(core.sum()), seed_kind))
         print('{0:>7} {1:>7} {2:>8} {3:>8} {4:>10}'.format('cutoff', 'core', 'protein', 'nucleic', 'med.spread'))
 
     history = []
@@ -121,6 +129,10 @@ def superposition_core(X, kinds, eligible, verbose=True):
                                                                  np.median(spread[core])))
         history.append((cut, int(core.sum()), p, int(core.sum()) - p))
 
+    if not was_fitted.any():
+        # DEC2026: no structure has MIN_FIT points of the seed core (each misses different positions)
+        raise ValueError('no structure has {0} positions of the seed core, so none could be superposed'.format(
+            MIN_FIT))
     rmsd = np.full(ns, np.nan)
     npts = np.zeros(ns, int)
     for i in range(ns):
@@ -131,8 +143,12 @@ def superposition_core(X, kinds, eligible, verbose=True):
     if verbose:
         print('final core: {0} positions; {1} of {2} structures superposed; core RMSD median {3:.2f} A'.format(
             int(core.sum()), int(was_fitted.sum()), ns, np.nanmedian(rmsd)))
+    # DEC2026: the search stops early when the next cutoff would leave too few positions; final_cutoff is then the
+    # last cutoff reached (None if not even the first one), not LADDER[-1]
+    final_cutoff = history[-1][0] if history else None
     return {'core': core, 'spread': spread, 'target': target, 'fitted': fitted, 'was_fitted': was_fitted,
-            'rmsd': rmsd, 'n_core_points': npts, 'history': history}
+            'rmsd': rmsd, 'n_core_points': npts, 'history': history, 'seed_kind': seed_kind,
+            'final_cutoff': final_cutoff, 'stopped_early': final_cutoff != LADDER[-1]}
 
 
 class _quiet_nanmean(object):
@@ -153,9 +169,10 @@ def min_pair_obs(ns):
     How many structures a pair must appear in before its standard deviation is used.
 
     A fixed 100 would empty the whole matrix on a bank of fewer than 100 structures, so the threshold scales with
-    the bank, and never goes below 10.
+    the bank, and never goes below MIN_PAIR_STRUCTURES (10); CIFcurator_analysis.py skips the rigid-body analysis
+    for banks smaller than that.
     """
-    return max(10, min(MIN_PAIR_OBS, int(0.5 * ns)))
+    return max(MIN_PAIR_STRUCTURES, min(MIN_PAIR_OBS, int(0.5 * ns)))
 
 
 def pair_distance_stats(X):
@@ -492,10 +509,10 @@ BLUE, ORANGE, GREEN = '#2a78d6', '#eb6834', '#008300'
 INK, MUTED = '#0b0b0b', '#52514e'
 
 
-def plot_spread_profile(numbers, spread, core, chain_labels=None, axes=None):
+def plot_spread_profile(numbers, spread, core, chain_labels=None, axes=None, cutoff=LADDER[-1]):
     """
     Spread of each position about the mean of the superposed structures, against residue number (log scale),
-    with the positions of the rigid core marked and the last cutoff of the core search (2 A) as a dashed line
+    with the positions of the rigid core marked and the last cutoff reached by the core search as a dashed line
     (plot_spread_profile.py).
 
     Parameters
@@ -510,6 +527,9 @@ def plot_spread_profile(numbers, spread, core, chain_labels=None, axes=None):
         Chain of each position; with several chains, one panel is drawn per chain.
     axes : list of matplotlib Axes, optional
         One per chain (NEW: the report draws the plot under the section text); a new figure if not given.
+    cutoff : float or None, optional
+        DEC2026: last cutoff reached by the core search (superposition_core 'final_cutoff'; 2 A unless the search
+        stopped early). None draws no line.
 
     Returns
     -------
@@ -543,10 +563,11 @@ def plot_spread_profile(numbers, spread, core, chain_labels=None, axes=None):
         ax.plot(x, y, lw=1.0, color=BLUE, zorder=3, label='spread of each residue')
         ax.scatter([p[0] for p in c], [p[1] for p in c], s=10, color=ORANGE, zorder=4, linewidths=0.6,
                    edgecolors=SURF, label='residue of the rigid core ({0})'.format(len(c)))
-        ax.axhline(LADDER[-1], color=ORANGE, lw=1.0, ls=(0, (4, 3)), zorder=2,
-                   label='{0:g} Å core cutoff (last step of the core search)'.format(LADDER[-1]))
-        ax.text(xmax, LADDER[-1] * 1.075, '{0:g} Å core cutoff'.format(LADDER[-1]), ha='right', va='bottom',
-                fontsize=7, color=ORANGE)
+        if cutoff is not None:
+            ax.axhline(cutoff, color=ORANGE, lw=1.0, ls=(0, (4, 3)), zorder=2,
+                       label='{0:g} Å core cutoff (last step of the core search)'.format(cutoff))
+            ax.text(xmax, cutoff * 1.075, '{0:g} Å core cutoff'.format(cutoff), ha='right', va='bottom',
+                    fontsize=7, color=ORANGE)
         ax.set_yscale('log')
         ys = [v for v in y if not np.isnan(v)]
         ax.set_ylim(max(0.2, min(ys) * 0.7), max(ys) * 1.6)
