@@ -15,6 +15,7 @@ from CIFcurator.rigidcoreutils import kabsch
 #   - pairwise-distance PCA ('distance'): PLOT_PCA_PER_SUBTYPE_AND_CLUSTER.ipynb (Cas9)
 #   - DBSCAN on the standardized PC1-3 (StandardScaler + sklearn DBSCAN, eps 1.2, min_samples 2) and the plots
 #     plot_pca_pairwise_projections_by_source / _by_cluster / _by_domain: both notebooks.
+#     DEC2026: the standardized DBSCAN is --dbscan-scale standardized; by default DBSCAN runs on the PCs in Angstrom.
 # Changes to the notebook code are marked 'NEW': the plots draw into axes given by the report (instead of
 # plt.show / savefig), the number of PCs plotted follows --n-pcs, and palettes are extended when there are more
 # groups than colours.
@@ -22,7 +23,7 @@ from CIFcurator.rigidcoreutils import kabsch
 # The superposition (frames) is not in the notebooks, which aligned the structures with PyMOL beforehand: here the
 # structures are put in the frame of the rigid-core superposition (find_core.py), or fitted onto the mean.
 
-SOURCE_COLORS = {"AlphaFold": "#2a78d6", "PDB": "#eb6834"}
+SOURCE_COLORS = {"AlphaFold": "#2a78d6", "PDB": "#eb6834", "Other": "#8a8984"}   # DEC2026: Other = neither PDB nor AlphaFold DB
 DOMAIN_COLORS = {"Archaea": "#6250d6", "Eukaryote": "#1baf7a", "Prokaryote": "#eda100", "Synthetic": "#e34948"}
 # High-contrast, colorblind-safe colors (plot_pca_pairwise_projections_by_cluster)
 CLUSTER_COLORS = ["#D5732A",  # orange
@@ -177,22 +178,43 @@ def distance_features(all_coords, max_pairs=300000, seed=0):
 #  DBSCAN  #
 ############
 
-def dbscan_clusters(pc123, eps=1.2, min_samples=2):
+def dbscan_clusters(pcs, eps=1.0, min_samples=2, scale='angstrom', norm=1.0):
     """
-    DBSCAN on the standardized PCs (PCA notebooks).
+    DBSCAN on the PC scores.
+
+    DEC2026: by default (scale 'angstrom') the scores are only divided by `norm`, one number for the whole bank, so
+    every PC keeps its weight (a PC with 60% of the variance counts more than one with 5%) and eps is in Angstrom:
+    with norm = sqrt(positions) (--pca superpose) the distance between two structures is their RMSD along the PCs
+    used; with norm = sqrt(pairs) (--pca distance) it is the root-mean-square change of their interatomic distances.
+    scale 'standardized' gives every PC unit variance first, as in the PCA notebooks (eps then has no unit).
+
+    Parameters
+    ----------
+    pcs : numpy.ndarray
+        PC scores (structures, PCs), from pca_svd.
+    eps : float
+        DBSCAN neighbourhood radius (Angstrom with scale 'angstrom').
+    min_samples : int
+        DBSCAN min_samples (the structure itself included).
+    scale : str
+        'angstrom' or 'standardized'.
+    norm : float
+        Divisor of the scores with scale 'angstrom'.
 
     Returns
     -------
     labels : numpy.ndarray of int
         Cluster of each structure; -1 is noise.
     X_scaled : numpy.ndarray
-        The standardized PCs that were clustered.
+        The scaled PCs that were clustered.
     """
-    # Scaling is usually important for distance-based clustering
-    X_scaled = StandardScaler().fit_transform(pc123)
-    # eps controls neighborhood radius; min_samples controls density requirement
-    db = DBSCAN(eps=eps, min_samples=min_samples)
-    labels = db.fit_predict(X_scaled)
+    if scale == 'standardized':
+        X_scaled = StandardScaler().fit_transform(pcs)
+    elif scale == 'angstrom':
+        X_scaled = np.asarray(pcs, float) / float(norm)
+    else:
+        raise ValueError('scale must be angstrom or standardized, not {0!r}'.format(scale))
+    labels = DBSCAN(eps=eps, min_samples=min_samples).fit_predict(X_scaled)
     return labels, X_scaled
 
 
@@ -202,14 +224,14 @@ def k_distance(X_scaled, k):
     return np.sort(d[:, -1])
 
 
-def plot_k_distance(X_scaled, k, eps):
-    """NEW: sorted k-distance plot with the chosen eps marked."""
+def plot_k_distance(X_scaled, k, eps, unit='standardized PCs'):
+    """NEW: sorted k-distance plot with the chosen eps marked. DEC2026: unit = label of the distance (y axis)."""
     d = k_distance(X_scaled, k)
     fig, ax = plt.subplots(figsize=(7, 4))
     ax.plot(np.arange(len(d)), d, color='#2a78d6', lw=2)
     ax.axhline(eps, color='#eb6834', lw=1.5, ls='--', label='eps = {0}'.format(eps))
     ax.set_xlabel('structures, sorted')
-    ax.set_ylabel('distance to neighbour {0} (standardized PCs)'.format(k))
+    ax.set_ylabel('distance to neighbour {0} ({1})'.format(k, unit))
     ax.set_title('k-distance plot: a good eps sits near the elbow of the curve', loc='left', fontsize=11)
     ax.legend()
     ax.grid(alpha=0.3)
@@ -268,7 +290,7 @@ def plot_pca_pairwise_projections_by_source(pc123, source, explained_ratio, s=80
         plt.Line2D([0], [0], marker='o', linestyle='',
                    markerfacecolor=col, markeredgecolor='black',
                    markersize=8, label=f"{name} (n={np.sum(source == name)})")
-        for name, col in SOURCE_COLORS.items()
+        for name, col in SOURCE_COLORS.items() if np.sum(source == name)   # DEC2026: only the sources present
     ]
     axes[legend_ax].legend(handles=legend_handles, title="Source",
                            loc="upper left", bbox_to_anchor=(1.02, 1.0))

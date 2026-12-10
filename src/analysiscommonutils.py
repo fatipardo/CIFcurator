@@ -328,58 +328,8 @@ def common_set_outliers(names, X, frequent=0.90, flag_missing=0.50, steps=10, ma
     return out
 
 
-def native_numbering(bank_dir, ref_file, keys):
-    """
-    Translates bank residue numbers to the original numbering of one structure, for tables and figures.
-
-    Uses OldResID_NewResID_Map.csv, written by CIFcurator_ResidueStandardization.py in the residue bank, whose lines
-    read 'A_1043 :511 Ay:pdb_00004un3+01.cif' (original chain_number : bank number and insertion code : file).
-
-    Parameters
-    ----------
-    bank_dir : str
-        The residue bank.
-    ref_file : str or None
-        File name of the reference structure, e.g. 'pdb_00004un3+01.cif'. With None, bank numbers are kept.
-    keys : list of tuple
-        Positions (kind, chain, residue number, insertion code).
-
-    Returns
-    -------
-    list
-        The original residue number of each position in the reference structure, or None where the reference has no
-        residue (or no map exists).
-    """
-    if ref_file is None:
-        return [None] * len(keys)
-    path = os.path.join(bank_dir, 'OldResID_NewResID_Map.csv')
-    if not os.path.exists(path):
-        print('WARNING: {0} not found, bank numbering is used'.format(path))
-        return [None] * len(keys)
-    ref_file = os.path.basename(ref_file)
-    mapping = {}
-    with open(path) as f:
-        for line in f:
-            parts = line.rstrip('\n').split(':')
-            if len(parts) != 3 or parts[2].strip() != ref_file:
-                continue
-            old, new = parts[0].strip(), parts[1].split()
-            if '_' not in old or not new:
-                continue
-            ch, num = old.rsplit('_', 1)
-            try:
-                mapping[(ch, int(new[0]), new[1] if len(new) > 1 else '?')] = int(num)
-            except ValueError:
-                continue
-    if not mapping:
-        print('WARNING: {0} is not in {1}, bank numbering is used'.format(ref_file, path))
-    return [mapping.get((k[1], k[2], k[3])) for k in keys]
-
-
-def position_label(key, native=None):
-    """Short label of a position for tables: 'A 1107' (native number if known) or 'A 511Ay' (bank number)."""
-    if native is not None:
-        return '{0} {1}'.format(key[1], native)
+def position_label(key):
+    """Short label of a position for tables, with its bank number and insertion code: 'A 511' or 'A 511B'."""
     return '{0} {1}{2}'.format(key[1], key[2], '' if key[3] == '?' else key[3])
 
 

@@ -8,7 +8,6 @@ Run from the repository root:
     python -m unittest tests.test_analysis -v
 """
 import contextlib
-import importlib.util
 import io
 import json
 import os
@@ -25,7 +24,6 @@ import _support  # noqa: E402  (makes CIFcurator importable from src/)
 
 from CIFcurator import analysiscommonutils, pcautils, rigidcoreutils, summaryutils  # noqa: E402
 
-HAVE_NETWORKX = importlib.util.find_spec('networkx') is not None
 
 
 def setUpModule():
@@ -208,18 +206,10 @@ class TestPositionSets(TempDirTestCase):
                                                                exclude=[self.names[3].split('+')[0][-4:]])
         self.assertEqual(len(names), 11)
 
-    def test_native_numbering(self):
-        self.write('bank/OldResID_NewResID_Map.csv', 'OldResID:NewResId:File\nA_501 :1 :{0}.cif\nA_502 :2 A:{0}.cif\n'
-                   .format(self.names[0]))
-        keys = [('protein', 'A', 1, '?'), ('protein', 'A', 2, 'A'), ('protein', 'A', 3, '?')]
-        self.assertEqual(analysiscommonutils.native_numbering(os.path.join(self.tmp, 'bank'), self.names[0] + '.cif',
-                                                              keys), [501, 502, None])
-
     def test_segments(self):
         self.assertEqual(analysiscommonutils.segments([1, 2, 3, 9, 10, 20]), '1-3, 9-10, 20')
 
 
-@unittest.skipUnless(HAVE_NETWORKX, 'networkx is not installed')
 class TestRigidCore(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -249,27 +239,117 @@ class TestRigidCore(unittest.TestCase):
         sep = dict((lab, med) for lab, med, _ in rigidcoreutils.body_separation(self.sd, self.bodies))
         self.assertGreater(sep['between bodies 1 and 2'], 4 * sep['within body 1'])
 
+    def test_clique_search_limit(self):
+        # DEC2026: the search stops with CliqueSearchTooLarge (not a bare RuntimeError) when it reaches its limit
+        adj = np.ones((60, 60), bool)
+        np.fill_diagonal(adj, False)
+        adj[0, 1] = adj[1, 0] = False
+        with self.assertRaises(rigidcoreutils.CliqueSearchTooLarge):
+            rigidcoreutils.enumerate_maximal_cliques(adj, 10, cap=1)
+        self.assertEqual(len(rigidcoreutils.enumerate_maximal_cliques(adj, 10)), 2)
+
     def test_maximum_clique_is_exact(self):
         adj = np.zeros((8, 8), bool)
         for i, j in [(0, 1), (0, 2), (1, 2), (2, 3), (3, 4), (4, 5), (3, 5), (5, 6), (4, 6), (3, 6)]:
             adj[i, j] = adj[j, i] = True
         self.assertEqual(rigidcoreutils.maximum_clique(adj), [3, 4, 5, 6])
 
+    def test_maximum_clique_matches_brute_force(self):
+        # DEC2026: the size-bounded search that replaced networkx finds the largest clique on random graphs, and on a
+        # graph where the greedy start is a trap (a hub joined to everything, inside a clique of 6 only, while the
+        # largest clique, 8 vertices, avoids the hub's best neighbours)
+        rng = np.random.default_rng(7)
+        graphs = []
+        for n, p in [(25, 0.5), (30, 0.7), (40, 0.6), (35, 0.85)]:
+            a = np.triu(rng.random((n, n)) < p, 1)
+            graphs.append(a | a.T)
+        trap = np.zeros((40, 40), bool)
+        trap[0, 1:] = trap[1:, 0] = True                 # hub
+        for grp in (range(1, 6), range(10, 18)):         # clique of 6 with the hub, clique of 8 without it
+            for i in grp:
+                for j in grp:
+                    trap[i, j] = i != j
+        for i in range(10, 18):
+            trap[0, i] = trap[i, 0] = False
+        graphs.append(trap)
+        for adj in graphs:
+            largest = max(len(c) for c in rigidcoreutils.enumerate_maximal_cliques(adj, 1))
+            clique, exact = rigidcoreutils.maximum_clique(adj, return_exact=True)
+            self.assertTrue(exact)
+            self.assertEqual(len(clique), largest)
+            sub = adj[np.ix_(clique, clique)]
+            self.assertTrue(sub[~np.eye(len(clique), dtype=bool)].all())   # it is a clique
+
+    def test_maximum_clique_stops_at_the_limit(self):
+        # DEC2026: when the search reaches its limit, the greedy clique is returned and flagged as not exact
+        rng = np.random.default_rng(1)
+        a = np.triu(rng.random((60, 60)) < 0.9, 1)
+        adj = a | a.T
+        clique, exact = rigidcoreutils.maximum_clique(adj, cap=1, return_exact=True)
+        self.assertFalse(exact)
+        self.assertTrue(adj[np.ix_(clique, clique)][~np.eye(len(clique), dtype=bool)].all())
+        rows = rigidcoreutils.cutoff_scan(np.where(adj, 0.1, 5.0), cutoffs=(1.0,), cap=1)
+        self.assertEqual(len(rows[0]), 5)
+        self.assertFalse(rows[0][4])
+
+    def test_greedy_counts_match_a_full_recount(self):
+        # DEC2026: the greedy search keeps neighbour counts up to date instead of recounting; same cliques as before
+        def old_greedy(adj, start, rng, jitter=0.0):
+            clique = [start]
+            P = adj[start].copy()
+            P[start] = False
+            while P.any():
+                idx = np.flatnonzero(P)
+                score = adj[np.ix_(idx, idx)].sum(1).astype(float)
+                if jitter:
+                    score += rng.random(len(idx)) * jitter
+                v = idx[int(np.argmax(score))]
+                clique.append(int(v))
+                P &= adj[v]
+                P[v] = False
+            return sorted(clique)
+        rng0 = np.random.default_rng(5)
+        a = np.triu(rng0.random((80, 80)) < 0.6, 1)
+        adj = a | a.T
+        for start in range(0, 80, 7):
+            for jitter in (0.0, 2.0):
+                self.assertEqual(rigidcoreutils._dyn_greedy(adj, start, np.random.default_rng(start), jitter),
+                                 old_greedy(adj, start, np.random.default_rng(start), jitter))
+
 
 class TestPCA(unittest.TestCase):
     def test_dbscan_on_standardized_pcs(self):
         # two tight groups and one far point; StandardScaler first, then scikit-learn DBSCAN (as in the notebooks)
         pts = np.array([[0, 0, 0], [0.1, 0, 0], [0, 0.1, 0], [10, 10, 10], [10.1, 10, 10], [40, -30, 20]], float)
-        labels, X_scaled = pcautils.dbscan_clusters(pts, eps=0.5, min_samples=2)
+        labels, X_scaled = pcautils.dbscan_clusters(pts, eps=0.5, min_samples=2, scale='standardized')
         self.assertEqual([int(v) for v in labels], [0, 0, 0, 1, 1, -1])
         np.testing.assert_allclose(X_scaled.mean(0), 0, atol=1e-12)
         np.testing.assert_allclose(X_scaled.std(0), 1)
+
+    def test_dbscan_in_angstrom(self):
+        # DEC2026: with scale 'angstrom' and norm sqrt(positions), the distance between two structures on all PCs is
+        # their RMSD (coordinates already superposed)
+        rng = np.random.default_rng(3)
+        n = 50
+        C = np.repeat(rng.normal(0, 10, (1, n, 3)), 12, axis=0)
+        C[6:, :25, 0] += 3.0                                     # two states: half the residues move 3 A along x
+        C += rng.normal(0, 0.05, C.shape)                        # small noise
+        feats = C.reshape(len(C), -1)
+        scores, explained, _ = pcautils.pca_svd(feats)
+        labels, X = pcautils.dbscan_clusters(scores, eps=1.0, min_samples=2, norm=np.sqrt(n))
+        rmsd = np.sqrt(((C[0] - C[7]) ** 2).sum(1).mean())
+        self.assertAlmostEqual(np.linalg.norm(X[0] - X[7]), rmsd, places=6)
+        self.assertEqual([int(v) for v in labels], [0] * 6 + [1] * 6)
+        # PC1-3 only, as in the script: PC2-3 (noise) keep little weight, the same two clusters
+        labels_a, _ = pcautils.dbscan_clusters(scores[:, :3], eps=1.0, min_samples=2, norm=np.sqrt(n))
+        self.assertEqual([int(v) for v in labels_a], [0] * 6 + [1] * 6)
 
     def test_distance_pca_separates_the_two_states(self):
         X = two_domain_coords(n_struct=20)
         feats, _ = pcautils.distance_features(X)
         scores, explained, _ = pcautils.pca_svd(feats)
-        labels, _ = pcautils.dbscan_clusters(scores[:, :1], eps=1.2, min_samples=2)   # PC2+ are noise here
+        labels, _ = pcautils.dbscan_clusters(scores[:, :1], eps=1.2, min_samples=2,   # PC2+ are noise here
+                                         scale='standardized')
         state = np.arange(20) % 2
         self.assertGreater(explained[0], 0.9)
         self.assertEqual(len(set(labels[state == 0])), 1)
@@ -324,13 +404,14 @@ class TestAnalysisScript(TempDirTestCase):
             proc = self.run_script(args)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn('usage', proc.stdout)
+        # DEC2026: guidance on choosing --rigid-cutoff for large proteins
+        self.assertIn('Rigid bodies (--rigid-cutoff, --clique-cap)', self.run_script(['common', '-h']).stdout)
 
     def test_common_needs_pca(self):
         proc = self.run_script(['common', self.tmp, os.path.join(self.tmp, 'out')])
         self.assertEqual(proc.returncode, 2)
         self.assertIn('--pca', proc.stderr)
 
-    @unittest.skipUnless(HAVE_NETWORKX, 'networkx is not installed')
     def test_common_distance_and_superpose(self):
         bank = os.path.join(self.tmp, 'resid_bank')
         names = write_bank(bank, two_domain_coords(n_struct=16))
@@ -357,8 +438,56 @@ class TestAnalysisScript(TempDirTestCase):
         proc = self.run_script(['common', bank, out, '--pca', 'superpose'])
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn('--overwrite', proc.stderr)
+        # DEC2026: with --overwrite the files of the previous run are removed first; the points cache is kept
+        stale = os.path.join(out, 'rigid_core', 'old_plot.png')
+        open(stale, 'w').close()
+        n_points = len(os.listdir(os.path.join(out, 'points')))
+        proc = self.run_script(['common', bank, out, '--pca', 'superpose', '--overwrite'])
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+        self.assertFalse(os.path.exists(stale))
+        self.assertEqual(len(os.listdir(os.path.join(out, 'points'))), n_points)
+        self.assertTrue(os.path.exists(os.path.join(out, 'report.pdf')))
+        # a folder not written by the script is never emptied, even with --overwrite
+        other = os.path.join(self.tmp, 'not_an_output')
+        os.makedirs(other)
+        keep = self.write(os.path.join('not_an_output', 'my_notes.txt'), 'keep me')
+        proc = self.run_script(['common', bank, other, '--pca', 'superpose', '--overwrite'])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('no run.log', proc.stderr)
+        self.assertTrue(os.path.exists(keep))
 
-    @unittest.skipUnless(HAVE_NETWORKX, 'networkx is not installed')
+    def test_common_and_summary_accept_other_files(self):
+        # DEC2026: a file named neither as a PDB entry nor as an AlphaFold DB model (e.g. a model added by hand) is
+        # 'Other': grey in the plots and counted in the reports, instead of a KeyError in the plot by origin.
+        bank = os.path.join(self.tmp, 'resid_bank')
+        names = write_bank(bank, two_domain_coords(n_struct=12))
+        os.rename(os.path.join(bank, names[0] + '.cif'), os.path.join(bank, 'mymodel.cif'))
+        out = os.path.join(self.tmp, 'out_other')
+        proc = self.run_script(['common', bank, out, '--pca', 'distance'])
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+        with open(os.path.join(out, 'pca', 'pca_scores.csv')) as f:
+            rows = [line.split(',') for line in f.read().split('\n')[1:] if line]
+        self.assertEqual({r[1] for r in rows if r[0] == 'mymodel'}, {'Other'})
+        out = os.path.join(self.tmp, 'out_other_summary')
+        cache = self.write('cache_other.json', json.dumps({}))
+        proc = self.run_script(['summary', bank, out, '--offline', '--cache', cache, '--name', 'X'])
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+        self.assertIn('1 other', proc.stdout)
+        with open(os.path.join(out, 'X_domains.csv')) as f:
+            self.assertIn('mymodel.cif,mymodel,,Not in table,Other', f.read())
+
+    def test_common_goes_on_when_the_clique_search_stops(self):
+        # DEC2026: with a tiny --clique-cap the rigid-body search stops; the report is still written, with a warning
+        bank = os.path.join(self.tmp, 'resid_bank')
+        write_bank(bank, two_domain_coords(n_struct=16))
+        out = os.path.join(self.tmp, 'out_cap')
+        proc = self.run_script(['common', bank, out, '--pca', 'superpose', '--clique-cap', '1'])
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+        self.assertIn('search for rigid bodies was stopped', proc.stdout)
+        self.assertNotIn('Traceback', proc.stderr)
+        for f in ('report.pdf', 'positions.csv', 'pca/pca_scores.csv', 'rigid_core/core_rmsd_by_structure.csv'):
+            self.assertTrue(os.path.exists(os.path.join(out, f)), f)
+
     def test_common_uses_only_structures_with_the_chain(self):
         # 12 structures with chain A, 30 with the same protein as chain G (as in a bank whose MolID step gave the
         # same protein several IDs): positions of chain A are then in < 80% of all structures.

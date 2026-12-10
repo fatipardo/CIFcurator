@@ -22,6 +22,11 @@ MIN_PAIR_OBS = 100    # ceiling; scaled down for banks smaller than this
 SCAN_CUTOFFS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0)
 MIN_CLIQUE = 50       # smallest clique enumerated when looking for rigid bodies
 MAX_BODIES = 6
+CLIQUE_CAP = 4000000  # DEC2026: steps of the rigid-body clique search before it stops (CIFcurator_analysis.py --clique-cap)
+
+
+class CliqueSearchTooLarge(RuntimeError):
+    """DEC2026: the rigid-body clique search reached its step limit; the caller reports it and goes on."""
 
 
 def kabsch(P, Q):
@@ -205,36 +210,55 @@ def rigid_adjacency(sd, cutoff):
 
 
 def _dyn_greedy(adj, start, rng, jitter=0.0):
-    """Grows a clique from `start`, each step taking the candidate with the most neighbours among the candidates."""
+    """
+    Grows a clique from `start`, each step taking the candidate with the most neighbours among the candidates.
+
+    DEC2026: the neighbour counts are kept up to date as candidates leave (same picks as recounting the submatrix at
+    every step, much faster on large banks).
+    """
     clique = [start]
     P = adj[start].copy()
     P[start] = False
+    cnt = adj[:, P].sum(1).astype(np.int64)    # neighbours of every vertex among the candidates
     while P.any():
         idx = np.flatnonzero(P)
-        score = adj[np.ix_(idx, idx)].sum(1).astype(float)
+        score = cnt[idx].astype(float)
         if jitter:
             score += rng.random(len(idx)) * jitter
         v = idx[int(np.argmax(score))]
         clique.append(int(v))
-        P &= adj[v]
-        P[v] = False
+        newP = P & adj[v]
+        newP[v] = False
+        gone = P & ~newP
+        cnt -= adj[:, gone].sum(1)
+        P = newP
     return sorted(clique)
 
 
-def maximum_clique(adj, rng=None, restarts=60):
+def maximum_clique(adj, rng=None, restarts=60, cap=None, return_exact=False):
     """
     Largest clique of the rigid-pair graph (clique.py).
 
     A dynamic greedy search with restarts gives a clique of size L. Every larger clique lies inside the L-core
-    (vertices of degree >= L), which is small, and networkx finds the exact maximum there.
+    (vertices of degree >= L). DEC2026: a size-bounded search (enumerate_maximal_cliques, minsize L + 1) then looks
+    there for a larger clique, instead of the exact networkx search, which could run for hours on large banks
+    (Cas9-sized: 900-vertex L-core). The search stops after `cap` steps; the greedy clique is then kept and is a
+    lower bound of the largest clique.
+
+    Parameters
+    ----------
+    cap : int, optional
+        Steps of the size-bounded search (default CLIQUE_CAP).
+    return_exact : bool, optional
+        DEC2026: also return whether the clique is proven to be the largest.
 
     Returns
     -------
     list of int
-        Positions of the largest clique.
+        Positions of the largest clique found; with return_exact, (positions, exact).
     """
-    import networkx as nx
     rng = np.random.default_rng(0) if rng is None else rng
+    cap = CLIQUE_CAP if cap is None else cap
     n = adj.shape[0]
     deg = adj.sum(1)
     best = []
@@ -255,27 +279,26 @@ def maximum_clique(adj, rng=None, restarts=60):
             break
         keep[bad] = False
     idx = np.flatnonzero(keep)
-    if len(idx) == 0:
-        return best
-    sub = adj[np.ix_(idx, idx)]
-    G = nx.Graph()
-    G.add_nodes_from(range(len(idx)))
-    ii, jj = np.nonzero(np.triu(sub, 1))
-    G.add_edges_from(zip(ii.tolist(), jj.tolist()))
-    exact, _ = nx.max_weight_clique(G, weight=None)
-    if len(exact) > len(best):
-        best = sorted(int(idx[v]) for v in exact)
-    return best
+    exact = True
+    if len(idx) > L:
+        try:
+            larger = enumerate_maximal_cliques(adj[np.ix_(idx, idx)], L + 1, cap=cap)
+        except CliqueSearchTooLarge:
+            larger, exact = [], False
+        if larger:
+            best = sorted(int(idx[v]) for v in max(larger, key=len))
+    return (best, exact) if return_exact else best
 
 
-def cutoff_scan(sd, cutoffs=SCAN_CUTOFFS):
+def cutoff_scan(sd, cutoffs=SCAN_CUTOFFS, cap=None):
     """
     Size of the largest rigid clique at a series of standard-deviation cutoffs.
 
     Returns
     -------
     list of tuple
-        (cutoff, rigid pairs, graph density, largest clique size).
+        (cutoff, rigid pairs, graph density, largest clique size, exact). DEC2026: exact is False when the search
+        reached its limit (`cap` steps); the size is then a lower bound.
     """
     nk = sd.shape[0]
     rng = np.random.default_rng(0)
@@ -283,11 +306,12 @@ def cutoff_scan(sd, cutoffs=SCAN_CUTOFFS):
     for cut in cutoffs:
         adj = rigid_adjacency(sd, cut)
         ne = int(adj.sum() // 2)
-        rows.append((cut, ne, 2.0 * ne / max(1, nk * (nk - 1)), len(maximum_clique(adj, rng))))
+        clique, exact = maximum_clique(adj, rng, cap=cap, return_exact=True)
+        rows.append((cut, ne, 2.0 * ne / max(1, nk * (nk - 1)), len(clique), exact))
     return rows
 
 
-def enumerate_maximal_cliques(adj, minsize, cap=4000000):
+def enumerate_maximal_cliques(adj, minsize, cap=CLIQUE_CAP):
     """
     Every maximal clique of at least `minsize` vertices (enum_cliques.py).
 
@@ -319,7 +343,7 @@ def enumerate_maximal_cliques(adj, minsize, cap=4000000):
     def bk(R, P, Xs, rsize):
         calls[0] += 1
         if calls[0] > cap:
-            raise RuntimeError('clique search cap reached ({0} calls)'.format(cap))
+            raise CliqueSearchTooLarge('the clique search reached its limit of {0} steps'.format(cap))
         psize = bin(P).count('1')
         if rsize + psize < minsize:
             return
@@ -395,7 +419,7 @@ def group_cliques(cliques, adj, jaccard=0.5, density=0.60):
     return members
 
 
-def rigid_bodies(sd, cutoff=2.0, minsize=MIN_CLIQUE, verbose=True):
+def rigid_bodies(sd, cutoff=2.0, minsize=MIN_CLIQUE, verbose=True, cap=CLIQUE_CAP):
     """
     Every rigid body of the bank, from the enumeration of maximal rigid cliques.
 
@@ -407,6 +431,8 @@ def rigid_bodies(sd, cutoff=2.0, minsize=MIN_CLIQUE, verbose=True):
         A pair is rigid when its standard deviation is below this (A).
     minsize : int, optional
         Smallest clique enumerated.
+    cap : int, optional
+        DEC2026: steps of the clique search before it stops with CliqueSearchTooLarge (a very large or noisy bank).
 
     Returns
     -------
@@ -415,7 +441,7 @@ def rigid_bodies(sd, cutoff=2.0, minsize=MIN_CLIQUE, verbose=True):
         (positions in any of its cliques), 'core90' (positions in at least 90% of its cliques), 'n_cliques'.
     """
     adj = rigid_adjacency(sd, cutoff)
-    cliques = enumerate_maximal_cliques(adj, minsize)
+    cliques = enumerate_maximal_cliques(adj, minsize, cap=cap)
     if not cliques:
         if verbose:
             print('no rigid clique of {0} or more positions at stdev < {1:.1f} A'.format(minsize, cutoff))
@@ -475,7 +501,7 @@ def plot_spread_profile(numbers, spread, core, chain_labels=None, axes=None):
     Parameters
     ----------
     numbers : list of int
-        Residue number of each position (native numbering if available, bank numbering otherwise).
+        Bank residue number of each position.
     spread : numpy.ndarray
         Spread of each position (A), from superposition_core.
     core : numpy.ndarray of bool
