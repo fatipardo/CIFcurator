@@ -9,7 +9,6 @@ dependencies:
   - matplotlib=3.10.8
   - mmseqs2=18.8cc5c
   - muscle=5.1
-  - networkx=3.4.2
   - numpy=2.3.5
   - pandas=2.3.3
   - pyqt=5.15.11

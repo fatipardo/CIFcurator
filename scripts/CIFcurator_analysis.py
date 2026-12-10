@@ -30,13 +30,13 @@ Examples:
   CIFcurator_analysis.py summary ./TIM/raw_bank ./TIM/SUMMARY
   CIFcurator_analysis.py common ./TIM/resid_bank ./TIM/ANALYSIS --pca superpose
   CIFcurator_analysis.py common ./CAS9/resid_bank ./CAS9/ANALYSIS --pca distance --exclude pdb_00008h4u
-  CIFcurator_analysis.py common ./CAS9/resid_bank ./CAS9/ANALYSIS --pca distance --ref pdb_00004un3+01.cif \
+  CIFcurator_analysis.py common ./CAS9/resid_bank ./CAS9/ANALYSIS --pca distance \
       --labels ./CAS9/SUMMARY/CAS9_domains.csv --color-by Domain
 
 Use 'CIFcurator_analysis.py summary -h' or 'CIFcurator_analysis.py common -h' for the options of each mode.
 """
 
-import argparse, os, sys, datetime, re
+import argparse, os, sys, datetime, re, shutil
 import numpy as np
 import pandas as pd
 import matplotlib
@@ -70,13 +70,62 @@ def cifcurator_version():
         return 'unknown'
 
 
+KEEP_ON_OVERWRITE = ('info.txt', 'api_cache.json', 'points')   # caches reused by later runs (points are re-read if
+                                                                 # their CIF file is newer)
+
+
+EPS_ANGSTROM = 1.0        # DEC2026: default DBSCAN eps with --dbscan-scale angstrom (A)
+EPS_STANDARDIZED = 1.2    # default eps of the PCA notebooks (--dbscan-scale standardized)
+DBSCAN_SCALE_TEXT = {
+    'superpose': 'Distances are in Angstrom: the RMSD between two structures along these PCs, so each PC counts as '
+                 'much as the motion it describes.',
+    'distance': 'Distances are in Angstrom: the root-mean-square change of the interatomic distances between two '
+                'structures along these PCs, so each PC counts as much as the motion it describes.',
+    'standardized': 'Every PC was scaled to unit variance first (--dbscan-scale standardized, as in the PCA '
+                    'notebooks), so a PC with little variance counts as much as PC1, and eps has no unit.'}
+
+
+def clique_size(scan_row):
+    """DEC2026: largest clique of a cutoff_scan row; '>=' when the search stopped (a lower bound)."""
+    return str(scan_row[3]) if scan_row[4] else '>={0}'.format(scan_row[3])
+
+
+def eps_unit(args):
+    """DEC2026: label of the DBSCAN distance (k-distance plot axis)."""
+    if args.dbscan_scale == 'standardized':
+        return 'standardized PCs'
+    return 'RMSD along the PCs, A' if args.pca == 'superpose' else 'rms distance change along the PCs, A'
+
+
+def eps_text(args):
+    return '{0} A'.format(args.eps) if args.dbscan_scale == 'angstrom' else '{0} (standardized)'.format(args.eps)
+
+
 def prepare_outdir(outdir, overwrite):
-    """Creates the output directory; refuses to write into one with results unless --overwrite is given."""
+    """
+    Creates the output directory; refuses to write into one with results unless --overwrite is given.
+
+    DEC2026: with --overwrite the results of the previous run are deleted first (except KEEP_ON_OVERWRITE), so no file
+    of an earlier run (e.g. a plot or table that this run does not write) is left behind. Only a directory written by
+    an earlier run of this script (it has run.log) is emptied, so a wrong output path cannot delete other files.
+    """
     if os.path.isdir(outdir):
-        content = [f for f in os.listdir(outdir) if f not in ('info.txt', 'api_cache.json', 'points', '.DS_Store')]
+        content = [f for f in os.listdir(outdir) if f not in KEEP_ON_OVERWRITE + ('.DS_Store',)]
         if content and not overwrite:
             sys.exit('ERROR: {0} already has results ({1} ...). Use --overwrite to replace them, or choose another '
                      'output directory.'.format(outdir, ', '.join(sorted(content)[:3])))
+        if content:
+            if 'run.log' not in content:
+                sys.exit('ERROR: {0} has files ({1} ...) but was not written by CIFcurator_analysis.py (no run.log), '
+                         'so --overwrite will not delete them. Choose another output directory.'.format(
+                             outdir, ', '.join(sorted(content)[:3])))
+            for f in content:
+                path = os.path.join(outdir, f)
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)
+            print('--overwrite: removed {0} files/folders of the previous run from {1}'.format(len(content), outdir))
     if not os.path.isdir(outdir):
         cifcurator_io.check_project(projdir=outdir)
 
@@ -125,8 +174,10 @@ def run_summary(args):
     rep = Report(os.path.join(args.outdir, name + '_summary_report.pdf'), 'CIFcurator analysis: summary of ' + name)
     lines = run_header('summary', args.bank_dir) + [
         '## Dataset',
-        '{0} structures: {1} from the PDB, {2} computed structure models (CSM, AlphaFold DB).'.format(
-            len(df), int((df['Source'] == 'PDB').sum()), int((df['Source'] == 'CSM').sum())),
+        '{0} structures: {1} from the PDB, {2} computed structure models (CSM, AlphaFold DB){3}.'.format(
+            len(df), int((df['Source'] == 'PDB').sum()), int((df['Source'] == 'CSM').sum()),
+            ', {0} other (named neither as a PDB entry nor as an AlphaFold DB model)'.format(
+                int((df['Source'] == 'Other').sum())) if (df['Source'] == 'Other').any() else ''),
         '{0} PDB entries; {1} distinct organisms.'.format(df.loc[df['Source'] == 'PDB', 'PDBid'].nunique(),
                                                           df['Organism'].str.split('; ').explode().nunique()),
         'Metadata from the RCSB PDB Data API (cached in {0}).'.format(cache),
@@ -140,8 +191,8 @@ def run_summary(args):
     n_res = int((df['Resolution (Å)'] > 0).sum())
     fig, top = rep.section_page('Dataset summary', [
         'Resolution: resolution of the experimental structures with a resolution in the PDB ({0} of {1}); NMR '
-        'structures, computed structure models (CSM) and structures not found in the PDB have none and are shown '
-        'at 0.'.format(n_res, len(df)),
+        'structures, computed structure models (CSM) and structures not found in the PDB have none and are left '
+        'out of this plot.'.format(n_res, len(df)),
         'Year: year of deposition in the PDB (or of the primary citation), PDB structures and CSMs stacked.',
         'Method: experimental method of each structure; AlphaFold DB models are CSM.',
         'Evolutionary domain: domain of the organisms of each structure (\'Mixed\': organisms from different '
@@ -269,9 +320,8 @@ def run_common(args):
     names, keys, X, n_read = select_structures_with_chains(args, names, keys, X, chains)
     kinds = [k[0] for k in keys]
     source = np.array([analysiscommonutils.structure_source(n) for n in names])
-    native = analysiscommonutils.native_numbering(args.resid_bank, args.ref, keys)
-    numbers = [nv if nv is not None else k[2] for k, nv in zip(keys, native)]
-    labels_pos = [analysiscommonutils.position_label(k, nv) for k, nv in zip(keys, native)]
+    numbers = [k[2] for k in keys]
+    labels_pos = [analysiscommonutils.position_label(k) for k in keys]
 
     # --- Stage B: position sets and diagnostic
     occupancy, occ_set, common = analysiscommonutils.position_sets(keys, X, args.occ_protein, args.occ_nucleic)
@@ -312,6 +362,7 @@ def run_common(args):
 
     # --- Stage C: rigid-core analysis
     core_res, bodies, scan, separation = None, [], [], []
+    bodies_stopped = False
     sd = None
     occ_idx = np.flatnonzero(occ_set)
     if not args.skip_rigid and len(occ_idx) < rigidcoreutils.MIN_FIT:
@@ -334,11 +385,24 @@ def run_common(args):
         cnt, mean, sd = rigidcoreutils.pair_distance_stats(Xo)
         np.save(os.path.join(args.outdir, 'rigid_core', 'pair_sd.npy'), sd.astype(np.float32))
         print('--- Largest rigid clique at each cutoff')
-        scan = rigidcoreutils.cutoff_scan(sd)
+        scan = rigidcoreutils.cutoff_scan(sd, cap=args.clique_cap)
         for row in scan:
-            print('  stdev < {0:.2f} A: {1} rigid pairs, largest clique {3}'.format(*row))
+            print('  stdev < {0:.2f} A: {1} rigid pairs, largest clique {2}'.format(row[0], row[1], clique_size(row)))
+        if not all(row[4] for row in scan):
+            # DEC2026: the search for a clique larger than the greedy one reached --clique-cap at some cutoffs
+            warnings.append('at some cutoffs of the rigid-clique scan the search reached its limit (--clique-cap {0}), '
+                            'so the largest clique shown there (>=) is the largest found, not proven to be the '
+                            'largest. The rigid bodies are not affected.'.format(args.clique_cap))
         print('--- Rigid bodies (stdev < {0:.1f} A)'.format(args.rigid_cutoff))
-        bodies = rigidcoreutils.rigid_bodies(sd, cutoff=args.rigid_cutoff)
+        # DEC2026: a very large or noisy bank can make the clique search too long; the run then goes on without
+        # rigid bodies (the rigid core and the PCA are still reported)
+        try:
+            bodies = rigidcoreutils.rigid_bodies(sd, cutoff=args.rigid_cutoff, cap=args.clique_cap)
+        except rigidcoreutils.CliqueSearchTooLarge as err:
+            bodies, bodies_stopped = [], True
+            warnings.append('the search for rigid bodies was stopped: {0} (--clique-cap). The rigid core and the PCA '
+                            'are not affected. Rerun with a smaller --rigid-cutoff (e.g. {1:g}), which leaves fewer '
+                            'rigid pairs, or a larger --clique-cap (slower).'.format(err, args.rigid_cutoff / 2))
         separation = rigidcoreutils.body_separation(sd, bodies)
         if len(bodies) >= 2:
             shared = sorted(set(bodies[0]['largest']) & set(bodies[1]['largest']))
@@ -350,15 +414,15 @@ def run_common(args):
         pd.DataFrame({'structure': names, 'source': source, 'core_points': core_res['n_core_points'],
                       'superposed': core_res['was_fitted'], 'core_rmsd_A': np.round(core_res['rmsd'], 3)}).to_csv(
             os.path.join(args.outdir, 'rigid_core', 'core_rmsd_by_structure.csv'), index=False)
-        pd.DataFrame(scan, columns=['sd_cutoff_A', 'rigid_pairs', 'density', 'largest_clique']).to_csv(
+        pd.DataFrame(scan, columns=['sd_cutoff_A', 'rigid_pairs', 'density', 'largest_clique', 'exact']).to_csv(
             os.path.join(args.outdir, 'rigid_core', 'cutoff_scan.csv'), index=False)
         brows = []
         for b, body in enumerate(bodies):
             for i in body['members']:
                 j = occ_idx[i]
-                brows.append((b + 1, keys[j][1], keys[j][2], keys[j][3], native[j] if native[j] is not None else '',
+                brows.append((b + 1, keys[j][1], keys[j][2], keys[j][3],
                               body['clique_count'][i], body['n_cliques'], int(i in body['largest'])))
-        pd.DataFrame(brows, columns=['body', 'chain', 'bank_resnum', 'ins', 'native_resnum', 'n_cliques_containing',
+        pd.DataFrame(brows, columns=['body', 'chain', 'bank_resnum', 'ins', 'n_cliques_containing',
                                      'n_cliques_in_body', 'in_largest_clique']).to_csv(
             os.path.join(args.outdir, 'rigid_core', 'bodies.csv'), index=False)
         not_fit = int((~core_res['was_fitted']).sum())
@@ -378,7 +442,7 @@ def run_common(args):
                 tag = '{0}{1}'.format(b + 1, '*' if i in body['largest'] else '')
                 body_col[occ_idx[i]] = (body_col[occ_idx[i]] + ',' if body_col[occ_idx[i]] else '') + tag
     pd.DataFrame({'kind': kinds, 'chain': [k[1] for k in keys], 'bank_resnum': [k[2] for k in keys],
-                  'ins': [k[3] for k in keys], 'native_resnum': [n if n is not None else '' for n in native],
+                  'ins': [k[3] for k in keys],
                   'occupancy': occupancy, 'in_occupancy_set': occ_set.astype(int), 'in_common_set': common.astype(int),
                   'spread_A': np.round(spread, 3), 'in_rigid_core': in_core.astype(int),
                   'rigid_bodies': body_col}).to_csv(os.path.join(args.outdir, 'positions.csv'), index=False)
@@ -398,7 +462,7 @@ def run_common(args):
         pca = compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, occ_idx,
                           fitted_all if core_res is not None else None, warnings)
     write_common_report(args, chains, names, keys, kinds, source, numbers, occupancy, occ_set, common, occ_idx, diag,
-                        greedy, core_res, sd, scan, bodies, separation, pca, warnings, n_read)
+                        greedy, core_res, sd, scan, bodies, separation, pca, warnings, n_read, bodies_stopped)
 
 
 NOISE_WARN = 0.10      # warn when DBSCAN leaves at least this fraction of the structures as noise
@@ -410,7 +474,8 @@ def compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, oc
     fit = args.fit
     if args.pca == 'superpose':
         if fit == 'core' and core_res is None:
-            print('--skip-rigid: the rigid-core frame is not available, --fit all is used')
+            print('the rigid-core frame is not available (--skip-rigid, or the rigid-core analysis was skipped), '
+                  '--fit all is used')
             fit = 'all'
         if fit == 'core':
             C, use = pcautils.frame_from_core(X, fitted_all, common)
@@ -446,9 +511,13 @@ def compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, oc
                          for a, b in zip(pi, pj)]
     scores, explained, loadings = pcautils.pca_svd(feats)
     npc = min(args.n_pcs, scores.shape[1])
-    clusters, X_scaled = pcautils.dbscan_clusters(scores[:, :npc], eps=args.eps, min_samples=args.min_samples)
+    # DEC2026: DBSCAN on the PCs in Angstrom (see pcautils.dbscan_clusters): the scores divided by sqrt(positions)
+    # (superpose: RMSD) or by sqrt(pairs) (distance: rms change of the interatomic distances)
+    norm = np.sqrt(feats.shape[1] / 3.0) if args.pca == 'superpose' else np.sqrt(feats.shape[1])
+    clusters, X_scaled = pcautils.dbscan_clusters(scores[:, :npc], eps=args.eps, min_samples=args.min_samples,
+                                                  scale=args.dbscan_scale, norm=norm)
     kdist = os.path.join(args.outdir, 'pca', 'k_distance.png')
-    fig = pcautils.plot_k_distance(X_scaled, max(1, args.min_samples - 1), args.eps)
+    fig = pcautils.plot_k_distance(X_scaled, max(1, args.min_samples - 1), args.eps, unit=eps_unit(args))
     fig.savefig(kdist, dpi=150)
     plt.close(fig)
     n_noise = int((clusters == -1).sum())
@@ -456,7 +525,7 @@ def compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, oc
         warnings.append('DBSCAN left {0} of {1} structures ({2:.0%}) as noise (cluster -1). eps {3} may be too small '
                         'for this bank: check the k-distance plot {4} (a good eps sits near the elbow of the curve) '
                         'and rerun with another --eps.'.format(n_noise, len(clusters), n_noise / len(clusters),
-                                                                args.eps, os.path.abspath(kdist)))
+                                                                eps_text(args), os.path.abspath(kdist)))
     used_names = [n for n, u in zip(names, use) if u]
     used_source = source[use]
     print('explained variance: ' + ', '.join('PC{0} {1:.1f}%'.format(k + 1, 100 * e) for k, e in
@@ -488,15 +557,17 @@ def compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, oc
 
 
 def write_common_report(args, chains, names, keys, kinds, source, numbers, occupancy, occ_set, common, occ_idx, diag,
-                        greedy, core_res, sd, scan, bodies, separation, pca, warnings, n_read):
+                        greedy, core_res, sd, scan, bodies, separation, pca, warnings, n_read, bodies_stopped=False):
     """PDF report of common mode."""
     for w in warnings:
         print('WARNING: ' + w)
     rep = Report(os.path.join(args.outdir, 'report.pdf'), 'CIFcurator analysis: common')
-    n_af, n_pdb = int((source == 'AlphaFold').sum()), int((source == 'PDB').sum())
+    n_af, n_pdb, n_other = [int((source == s).sum()) for s in ('AlphaFold', 'PDB', 'Other')]
     lines = run_header('common', args.resid_bank) + [
         '## Structures and positions',
-        '{0} structures analysed: {1} PDB, {2} AlphaFold.'.format(len(names), n_pdb, n_af),
+        '{0} structures analysed: {1} PDB, {2} AlphaFold{3}.'.format(
+            len(names), n_pdb, n_af, ', {0} other (named neither as a PDB entry nor as an AlphaFold DB model)'.format(
+                n_other) if n_other else ''),
         'Chains: {0}. One point per residue: CA (protein), C1\' (nucleic acid).'.format(', '.join(chains)),
         'Only structures with at least one chain of --chains are analysed: {0} of the {1} structures read ({2} left '
         'out). '
@@ -508,9 +579,8 @@ def write_common_report(args, chains, names, keys, kinds, source, numbers, occup
         '',
         '## Residue correspondence',
         'Residues are matched across structures only through the CIFcurator residue renumbering (Step 4): a position '
-        'is defined by a chain name, a bank residue number, and an insertion code. No alignment is done here. ' +
-        ('Residue numbers in tables and figures are those of {0} (--ref).'.format(args.ref) if args.ref else
-         'Residue numbers are bank numbers (use --ref to show the numbering based on a reference structure).'),
+        'is defined by a chain name, a bank residue number, and an insertion code. No alignment is done here. '
+        'Residue numbers in tables and figures are bank numbers (auth_seq_id of the resid_bank files).',
         '']
     lines += ['## Files',
               'structures_used.csv, positions.csv, common_set_diagnostic.csv, common_set_outliers.csv, rigid_core/ '
@@ -546,7 +616,9 @@ def write_common_report(args, chains, names, keys, kinds, source, numbers, occup
                '(range {4:.2f}-{5:.2f} A).'.format(int(core_res['core'].sum()), int(core_res['was_fitted'].sum()),
                                                    len(names), np.nanmedian(core_res['rmsd']),
                                                    np.nanmin(core_res['rmsd']), np.nanmax(core_res['rmsd'])),
-               'Rigid bodies at stdev < {0:.1f} A: {1}.'.format(args.rigid_cutoff, len(bodies))]
+               ('Rigid bodies at stdev < {0:.1f} A: search stopped (see the warnings on the first page).'.format(
+                   args.rigid_cutoff) if bodies_stopped else
+                'Rigid bodies at stdev < {0:.1f} A: {1}.'.format(args.rigid_cutoff, len(bodies)))]
         for b, body in enumerate(bodies):
             sec.append('  body {0}: largest clique {1} positions ({2}); {3} positions in any of its {4} cliques'.format(
                 b + 1, len(body['largest']),
@@ -571,7 +643,7 @@ def write_common_report(args, chains, names, keys, kinds, source, numbers, occup
         rep.save(fig)
         rep.table_page('Largest rigid clique at each cutoff', ['stdev cutoff (A)', 'rigid pairs', 'density',
                                                                'largest clique'],
-                       [['{0:.2f}'.format(a), b, '{0:.3f}'.format(c), d] for a, b, c, d in scan])
+                       [['{0:.2f}'.format(r[0]), r[1], '{0:.3f}'.format(r[2]), clique_size(r)] for r in scan])
         nprot = sum(1 for j in occ_idx if kinds[j] == 'protein')
         rep.figure(rigidcoreutils.plot_pair_sd_matrix(sd, list(range(len(occ_idx))), bodies, protein_count=nprot))
 
@@ -598,8 +670,9 @@ def write_common_report(args, chains, names, keys, kinds, source, numbers, occup
     used_source, extra = pca['source'], pca['extra']
     sec = ['What it shows: the main ways in which the structures differ. Each structure is described by ' + how +
            '. The PCA finds the directions of largest variation (PC1, PC2, ...), and DBSCAN groups the structures '
-           'that lie close together on the standardized PC1-{0} (eps {1}, min_samples {2}); cluster -1 is '
-           'noise.'.format(npc, args.eps, args.min_samples),
+           'that lie close together on PC1-{0} (eps {1}, min_samples {2}); cluster -1 is noise. '.format(
+               npc, eps_text(args), args.min_samples) + DBSCAN_SCALE_TEXT[args.pca if args.dbscan_scale == 'angstrom'
+                                                                         else 'standardized'],
            '',
            '## Results',
            '--pca {0}{1}; {2} structures; {3} features ({4}).'.format(
@@ -671,11 +744,38 @@ p_sum.add_argument('--organism-name', choices=['short', 'full'], default='short'
 p_sum.add_argument('--name', default=None, help='Prefix of the output files (default: the project directory name)')
 p_sum.add_argument('--overwrite', action='store_true', help='Replace the results already in the output directory')
 
+class _HelpFormatter(argparse.RawDescriptionHelpFormatter, argparse.ArgumentDefaultsHelpFormatter):
+    """DEC2026: shows the defaults and keeps the line breaks of the epilog."""
+
+
+# DEC2026: guidance on --rigid-cutoff and --clique-cap, shown at the end of 'common -h'
+RIGID_HELP = r"""Rigid bodies (--rigid-cutoff, --clique-cap):
+  A pair of residues is 'rigid' when the standard deviation of its distance over all structures is below
+  --rigid-cutoff (A). A rigid body is a group of residues whose pairs are all rigid (a clique). Finding the
+  cliques takes longer the more rigid pairs there are, and the number of rigid pairs grows quickly with the
+  cutoff and with the size of the protein. The search stops after --clique-cap steps; the run then goes on
+  without rigid bodies (the rigid core, the cutoff scan and the PCA are not affected) and the report shows a
+  warning.
+
+  Choosing the cutoff:
+    - 2.0 A (default) works for small and medium proteins (TIM, ~250 residues: a few seconds).
+    - Large proteins with many structures (Cas9, ~1000 residues) can reach the limit at 2.0 A. Rerun with a
+      smaller cutoff, e.g. --rigid-cutoff 1.5 or 1.0. A smaller cutoff gives smaller, stricter rigid bodies.
+    - The page 'Largest rigid clique at each cutoff' of the report (cutoff_scan.csv) shows how the largest
+      rigid group grows with the cutoff; a cutoff just past the jump in that curve is a good choice.
+    - --clique-cap N lets the search run longer (time grows roughly in proportion to N); use it when you want
+      to keep a larger cutoff.
+    - --skip-rigid skips the rigid-body analysis and runs only the PCA.
+
+  Example (large protein):
+    CIFcurator_analysis.py common ./CAS9/resid_bank ./CAS9/ANALYSIS --pca distance --rigid-cutoff 1.5
+"""
+
 p_com = sub.add_parser('common', help='Rigid cores and PCA of a residue-standardized bank (resid_bank)',
                        description="Rigid-core analysis and PCA of a residue-standardized bank, with one "
                                    "point per residue (CA, C1'). Residues are matched through the CIFcurator "
                                    "renumbering only.",
-                       formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+                       epilog=RIGID_HELP, formatter_class=_HelpFormatter)
 p_com.add_argument('resid_bank', help='The resid_bank of Step 4 (CIFcurator_ResidueStandardization.py)')
 p_com.add_argument('outdir', help='Output directory for the report and tables')
 p_com.add_argument('--pca', choices=['superpose', 'distance'], required=True,
@@ -690,16 +790,26 @@ p_com.add_argument('--chains', default='A',
 p_com.add_argument('--exclude', nargs='+', metavar='ID|FILE', default=None,
                    help='Structures to leave out: file stems or IDs (pdb_00008h4u, 8h4u), comma-separated or in a '
                         'text file (one per line)')
-p_com.add_argument('--ref', metavar='FILE', default=None,
-                   help='Show residue numbers in the original numbering of this structure (e.g. pdb_00004un3+01.cif)')
 p_com.add_argument('--occ-protein', type=float, default=0.80, metavar='F',
                    help='Fraction of structures a protein position must be in to enter the rigid-core analysis')
 p_com.add_argument('--occ-nucleic', type=float, default=0.50, metavar='F',
                    help='Fraction of structures a nucleic position must be in to enter the rigid-core analysis')
 p_com.add_argument('--rigid-cutoff', type=float, default=2.0, metavar='A',
-                   help='A residue pair is rigid when the standard deviation of its distance is below this (A)')
+                   help='A residue pair is rigid when the standard deviation of its distance is below this (A). '
+                        'For large proteins (e.g. Cas9) try 1.5 or 1.0 if the rigid-body search stops; see '
+                        '"Rigid bodies" below')
 p_com.add_argument('--skip-rigid', action='store_true', help='Run only the PCA')
-p_com.add_argument('--eps', type=float, default=1.2, help='DBSCAN eps, on the standardized PCs')
+p_com.add_argument('--clique-cap', type=int, default=rigidcoreutils.CLIQUE_CAP, metavar='N',
+                   help='Steps of the rigid-body search before it stops (the run then goes on without rigid bodies). '
+                        'Larger = slower; see "Rigid bodies" below')
+p_com.add_argument('--eps', type=float, default=None,
+                   help='DBSCAN eps: the distance within which two structures are neighbours. In Angstrom (default '
+                        '{0}) with --dbscan-scale angstrom; default {1} with --dbscan-scale standardized'.format(
+                            EPS_ANGSTROM, EPS_STANDARDIZED))
+p_com.add_argument('--dbscan-scale', choices=['angstrom', 'standardized'], default='angstrom',
+                   help='angstrom: cluster on the PCs in Angstrom, each PC weighted by its variance (RMSD with '
+                        '--pca superpose, rms change of the interatomic distances with --pca distance). '
+                        'standardized: every PC scaled to unit variance first, as in the PCA notebooks')
 p_com.add_argument('--min-samples', type=int, default=2, help='DBSCAN min_samples')
 p_com.add_argument('--n-pcs', type=int, default=3, metavar='N', help='PCs used for clustering and plotted')
 p_com.add_argument('--labels', metavar='CSV', default=None,
@@ -718,6 +828,10 @@ if args.mode == 'common':
         parser.error('--occ-protein and --occ-nucleic must be between 0 and 1')
     if args.n_pcs < 2:
         parser.error('--n-pcs must be at least 2')
+    if args.eps is None:
+        args.eps = EPS_ANGSTROM if args.dbscan_scale == 'angstrom' else EPS_STANDARDIZED
+    if args.eps <= 0:
+        parser.error('--eps must be positive')
     if args.color_by and not args.labels:
         parser.error('--color-by needs --labels')
     for path in [args.resid_bank] + ([args.labels] if args.labels else []):

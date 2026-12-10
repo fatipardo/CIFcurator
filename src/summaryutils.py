@@ -9,6 +9,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 import seaborn as sns
 from Bio.PDB.MMCIF2Dict import MMCIF2Dict
+from CIFcurator.analysiscommonutils import structure_source
 
 # NOV2026: dataset summary of CIFcurator_analysis.py (summary mode). Same information and plots as
 # Notebooks/Analysis.SummaryPDBDataset_RCSBAPI.ipynb (organism, resolution, year and method from the RCSB PDB Data
@@ -16,7 +17,7 @@ from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 
 NOT_IN_TABLE = 'Not in table'
 DOMAIN_TABLE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'organism_domains.json')
-SOURCE_COLORS = {'CSM': '#2a78d6', 'PDB': '#eb6834'}
+SOURCE_COLORS = {'PDB': '#eb6834', 'CSM': '#2a78d6', 'Other': '#8a8984'}   # DEC2026: Other = neither PDB nor AlphaFold DB
 
 
 def pdbid_from_filename(cif_name):
@@ -190,7 +191,8 @@ def make_metadata_df(bank_dir, organism_name='short', cache_file=None, offline=F
     -------
     pandas.DataFrame
         Columns 'FileName', 'PDBid', 'Organism', 'Resolution (Å)' (0 if not found, e.g. NMR or CSM), 'Year'
-        (deposition, or primary citation, year), 'Method' ('CSM' for AlphaFold models), 'Source' ('PDB' or 'CSM').
+        (deposition, or primary citation, year), 'Method' ('CSM' for AlphaFold models), 'Source' ('PDB', 'CSM', or 'Other' for files
+        whose name is neither a PDB ID nor an AlphaFold DB ID).
     """
     files = sorted(glob.glob(os.path.join(bank_dir, '*.cif')))
     if not files:
@@ -225,10 +227,14 @@ def make_metadata_df(bank_dir, organism_name='short', cache_file=None, offline=F
 
     df = pd.DataFrame(rows, columns=['FileName', 'PDBid', 'Organism', 'Resolution (Å)', 'Year', 'Method'])
     df['Year'] = df['Year'].astype('Int64')
-    df['Source'] = df['Method'].eq('CSM').map({True: 'CSM', False: 'PDB'})
+    # DEC2026: files named neither as PDB entries nor as AlphaFold DB models (e.g. a model added by hand) are 'Other'
+    df['Source'] = ['CSM' if m == 'CSM' else ('PDB' if structure_source(f) == 'PDB' else 'Other')
+                    for f, m in zip(df['FileName'], df['Method'])]
     if verbose:
-        print('{0} structures: {1} PDB, {2} CSM'.format(len(df), int((df['Source'] == 'PDB').sum()),
-                                                       int((df['Source'] == 'CSM').sum())))
+        n_other = int((df['Source'] == 'Other').sum())
+        print('{0} structures: {1} PDB, {2} CSM{3}'.format(len(df), int((df['Source'] == 'PDB').sum()),
+                                                          int((df['Source'] == 'CSM').sum()),
+                                                          ', {0} other'.format(n_other) if n_other else ''))
     return df
 
 
@@ -330,14 +336,28 @@ def summary_plots_pdbs(df, f=None, gs=None, fs=40):
     pad = fs * 0.6        # NEW: space between tick labels and axis labels
 
     # Structures are split into PDB (experimental) and CSM in the year and domain plots, with PDB at the bottom
-    source_colors = {'CSM': '#2a78d6', 'PDB': '#eb6834'}
-    df = df.assign(Source = df['Method'].eq('CSM').map({True: 'CSM', False: 'PDB'}))
+    # DEC2026: the Source column of make_metadata_df ('Other' too, when present)
+    if 'Source' not in df.columns:
+        df = df.assign(Source = df['Method'].eq('CSM').map({True: 'CSM', False: 'PDB'}))
+    source_colors = {s: c for s, c in SOURCE_COLORS.items() if s in ('PDB', 'CSM') or (df['Source'] == s).any()}
 
     #PLOT RESOLUTION
     ax = f.add_subplot(gs[0, 0])
     #sns.boxplot(df['Resolution']).set(title="Resolution (Å)")
     #sns.boxplot(df[df['Resolution'].str.match('N/A')==False]['Resolution'])#.set(title="Resolution (Å)")
-    sns.histplot(df['Resolution (Å)']) #.set(title="Resolution (Å)")
+    # DEC2026: structures without a resolution (stored as 0: NMR, computed models, not found) are left out of this plot
+    res = pd.to_numeric(df['Resolution (Å)'], errors = 'coerce')
+    res = res[res > 0]
+    n_without = len(df) - len(res)
+    if len(res):
+        sns.histplot(res, ax = ax) #.set(title="Resolution (Å)")
+    else:
+        ax.text(0.5, 0.5, 'No resolution information', ha = 'center', va = 'center', fontsize = fs, transform = ax.transAxes)
+        ax.set_xticks([])
+        ax.set_yticks([])
+    if n_without:
+        ax.text(0.98, 0.97, '{0} without resolution\n(NMR, computed models) not shown'.format(n_without), ha = 'right',
+                va = 'top', fontsize = fs * 0.6, transform = ax.transAxes)
     plt.yticks(fontsize = fs)
     plt.xticks(fontsize = fs)
     #plt.title('Resolution (Å)', fontsize=fs)
@@ -348,16 +368,20 @@ def summary_plots_pdbs(df, f=None, gs=None, fs=40):
 
     #PLOT YEAR
     ax = f.add_subplot(gs[0, 1])
-    sort_df = df.sort_values(by = "Year", ascending = True)
-    plot = sns.histplot(data = sort_df, x = 'Year', hue = 'Source', hue_order = list(source_colors), palette = source_colors,
-                        multiple = 'stack', edgecolor = 'white', alpha = 1, ax = ax)#.set(title="Year of Publication")
-    sns.move_legend(ax, 'upper left', fontsize = fs * 0.75, title = None)
-    xtick_loc = plot.get_xticks()
-    xtick_labels = plot.get_xticklabels()
-
-        # Set the x-axis ticks
-
-    plt.setp(xtick_labels, rotation = 30, ha = "right", rotation_mode = "anchor")#, fontsize = 'x-small')
+    sort_df = df.dropna(subset = ['Year']).sort_values(by = "Year", ascending = True)
+    if sort_df.empty:
+        # DEC2026: no structure has a year (e.g. --offline without a cache, or none found in the RCSB PDB);
+        # seaborn cannot draw an empty stacked histogram
+        ax.text(0.5, 0.5, 'No year information\n(no metadata found)', ha = 'center', va = 'center',
+                fontsize = fs, transform = ax.transAxes)
+        ax.set_xticks([])
+        ax.set_yticks([])
+    else:
+        plot = sns.histplot(data = sort_df, x = 'Year', hue = 'Source', hue_order = list(source_colors), palette = source_colors,
+                            multiple = 'stack', edgecolor = 'white', alpha = 1, ax = ax)#.set(title="Year of Publication")
+        sns.move_legend(ax, 'upper left', fontsize = fs * 0.75, title = None)
+        xtick_labels = plot.get_xticklabels()
+        plt.setp(xtick_labels, rotation = 30, ha = "right", rotation_mode = "anchor")#, fontsize = 'x-small')
     plt.yticks(fontsize = fs)
     plt.xticks(fontsize = fs)
     ax.xaxis.label.set_size(fs)
@@ -396,9 +420,11 @@ def summary_plots_pdbs(df, f=None, gs=None, fs=40):
     #PLOT EVOLUTIONARY DOMAIN
     ax = f.add_subplot(gs[1, 1])
     # Stacked bars: structures from the PDB (experimental) at the bottom, CSMs on top
-    counts = pd.crosstab(df['Domain'], df['Source']).reindex(columns = ['PDB', 'CSM'], fill_value = 0)
-    ax.bar(counts.index, counts['PDB'], color = source_colors['PDB'], edgecolor = 'white', linewidth = 2, label = 'PDB')
-    ax.bar(counts.index, counts['CSM'], bottom = counts['PDB'], color = source_colors['CSM'], edgecolor = 'white', linewidth = 2, label = 'CSM')
+    counts = pd.crosstab(df['Domain'], df['Source']).reindex(columns = list(source_colors), fill_value = 0)
+    bottom = None
+    for s, col in source_colors.items():   # DEC2026: one stack per source (PDB, CSM, and Other if present)
+        ax.bar(counts.index, counts[s], bottom = bottom, color = col, edgecolor = 'white', linewidth = 2, label = s)
+        bottom = counts[s] if bottom is None else bottom + counts[s]
     ax.set_xlabel('Evolutionary Domain')
     ax.set_ylabel('Count')
     handles, labels = ax.get_legend_handles_labels()
