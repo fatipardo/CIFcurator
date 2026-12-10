@@ -176,13 +176,15 @@ def load_bank_points(bank_dir, chains, exclude=(), points_dir=None, verbose=True
         pdbid = s.split('+')[0]
         return s in excl or pdbid in excl or pdbid[-4:] in excl
 
+    import hashlib
+    bank_tag = hashlib.sha256(os.path.realpath(bank_dir).encode('utf-8')).hexdigest()
     chain_tag = '_'.join(chains)
     data = {}
     for k, path in enumerate(files):
         stem = os.path.basename(path)[:-4]
         if excluded(stem):
             continue
-        cached = os.path.join(points_dir, '{0}.{1}.{2}.points.tsv'.format(stem, chain_tag, POINTS_FORMAT)) if points_dir else None
+        cached = os.path.join(points_dir, '{0}.{1}.{2}.{3}.points.tsv'.format(stem, bank_tag, chain_tag, POINTS_FORMAT)) if points_dir else None
         if cached and os.path.exists(cached) and os.path.getmtime(cached) >= os.path.getmtime(path):
             data[stem] = _read_points_tsv(cached)
         else:
