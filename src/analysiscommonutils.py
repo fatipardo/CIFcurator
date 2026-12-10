@@ -2,6 +2,7 @@ from __future__ import print_function
 from __future__ import division
 import os
 import glob
+import hashlib
 import numpy as np
 from Bio.PDB.MMCIF2Dict import MMCIF2Dict
 
@@ -80,6 +81,7 @@ def read_points(cif_file, chains):
     entity = _as_list(mmcif_dict, '_atom_site.label_entity_id', n)
     chain = _as_list(mmcif_dict, '_atom_site.auth_asym_id', n)
     seq = _as_list(mmcif_dict, '_atom_site.auth_seq_id', n)
+    label_seq = _as_list(mmcif_dict, '_atom_site.label_seq_id', n, '1')
     ins = _as_list(mmcif_dict, '_atom_site.pdbx_PDB_ins_code', n)
     occ = _as_list(mmcif_dict, '_atom_site.occupancy', n, '1.0')
     model = _as_list(mmcif_dict, '_atom_site.pdbx_PDB_model_num', n, '1')
@@ -99,13 +101,15 @@ def read_points(cif_file, chains):
     atom_names = [a if a is not None else b for a, b in zip(auth_atoms, atoms)]
 
     # Banks written before _entity_poly was kept (e.g. 2025 banks): a residue is an amino acid if it has the backbone
-    # atoms N, CA and C, and a nucleotide if it has C1', O4' and a phosphate or O3'. A calcium ion (atom CA alone) or a
-    # free nucleotide ligand in its own chain is still skipped through the backbone test and the chain choice.
+    # atoms N, CA and C, and a nucleotide if it has C1', O4' and a phosphate or O3'. A calcium ion (atom CA alone) is
+    # skipped through the backbone test. DEC2026: a free nucleotide ligand (ATP, GTP, ...) has C1', O4' and P and
+    # often the auth_asym_id of the protein it binds, so non-polymer atoms (label_seq_id '.', which old Step 5 never
+    # renumbered) are skipped as well.
     residue_kind = {}
     if not entity_kind:
         res_atoms = {}
         for i in range(n):
-            if model[i] == first_model and chain[i] in wanted:
+            if model[i] == first_model and chain[i] in wanted and label_seq[i] not in ('.', '?'):
                 res_atoms.setdefault((chain[i], seq[i], ins[i]), set()).add(atom_names[i])
         for res, names in res_atoms.items():
             if {'N', 'CA', 'C'} <= names:
@@ -176,15 +180,17 @@ def load_bank_points(bank_dir, chains, exclude=(), points_dir=None, verbose=True
         pdbid = s.split('+')[0]
         return s in excl or pdbid in excl or pdbid[-4:] in excl
 
-    import hashlib
-    bank_tag = hashlib.sha256(os.path.realpath(bank_dir).encode('utf-8')).hexdigest()
+    # DEC2026: the bank path is part of the cache name, so a rerun on another bank with the same file names (same
+    # output directory, --overwrite) never reads the points of the previous bank
+    bank_tag = hashlib.sha256(os.path.realpath(bank_dir).encode('utf-8')).hexdigest()[:16]
     chain_tag = '_'.join(chains)
     data = {}
     for k, path in enumerate(files):
         stem = os.path.basename(path)[:-4]
         if excluded(stem):
             continue
-        cached = os.path.join(points_dir, '{0}.{1}.{2}.{3}.points.tsv'.format(stem, bank_tag, chain_tag, POINTS_FORMAT)) if points_dir else None
+        cached = (os.path.join(points_dir, '{0}.{1}.{2}.{3}.points.tsv'.format(stem, bank_tag, chain_tag,
+                                                                               POINTS_FORMAT)) if points_dir else None)
         if cached and os.path.exists(cached) and os.path.getmtime(cached) >= os.path.getmtime(path):
             data[stem] = _read_points_tsv(cached)
         else:

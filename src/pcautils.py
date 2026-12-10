@@ -166,11 +166,10 @@ def distance_features(all_coords, max_pairs=300000, seed=0):
                                                                                               max_pairs))
         pick = np.sort(np.random.default_rng(seed).choice(len(tri_idx[0]), max_pairs, replace=False))
         tri_idx = (tri_idx[0][pick], tri_idx[1][pick])
-    dist_vecs = []
-    for coords in all_coords:
-        v, tri_idx = coords_to_distvec(coords, tri_idx=tri_idx)
-        dist_vecs.append(v)
-    X = np.stack(dist_vecs, axis=0)   # (M, P)
+    # DEC2026: only the selected pairs are computed (not the full N x N x 3 difference array of each structure), so
+    # --max-pairs also bounds the memory
+    pi, pj = tri_idx
+    X = np.stack([np.sqrt(((c[pi] - c[pj]) ** 2).sum(-1)) for c in all_coords], axis=0)   # (M, P)
     return X, tri_idx
 
 

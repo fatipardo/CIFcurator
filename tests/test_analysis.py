@@ -45,7 +45,8 @@ def make_cif(name, atoms, entity_poly=(('1', 'polypeptide(L)'),)):
     """
     A minimal CIFcurator-style mmCIF file.
 
-    atoms: list of (group, atom, altloc, comp, entity, chain, seq, ins, x, y, z, occupancy).
+    atoms: list of (group, atom, altloc, comp, entity, chain, seq, ins, x, y, z, occupancy[, label_seq_id]); seq is
+    also the label_seq_id unless a 13th item is given (e.g. '.' for a non-polymer).
     entity_poly: (entity id, type) of the polymer entities; None leaves _entity_poly out (as in 2025 banks).
     """
     lines = ['data_{0}'.format(name), '#']
@@ -53,10 +54,12 @@ def make_cif(name, atoms, entity_poly=(('1', 'polypeptide(L)'),)):
         lines += ['loop_', '_entity_poly.entity_id', '_entity_poly.type']
         lines += ['{0} {1}'.format(e, t) for e, t in entity_poly] + ['#']
     lines += ['loop_'] + ['_atom_site.' + c for c in ATOM_COLUMNS]
-    for k, (group, atom, alt, comp, ent, ch, seq, ins, x, y, z, occ) in enumerate(atoms):
+    for k, a in enumerate(atoms):
+        group, atom, alt, comp, ent, ch, seq, ins, x, y, z, occ = a[:12]
+        label_seq = a[12] if len(a) > 12 else seq
         quoted = '"{0}"'.format(atom)
-        lines.append('{0} {1} C {2} {3} {4} {5} {6} {7} {8} {9:.3f} {10:.3f} {11:.3f} {12:.2f} 20.00 {7} {4} {5} {2} 1'
-                     .format(group, k + 1, quoted, alt, comp, ch, ent, seq, ins, x, y, z, occ))
+        lines.append('{0} {1} C {2} {3} {4} {5} {6} {13} {8} {9:.3f} {10:.3f} {11:.3f} {12:.2f} 20.00 {7} {4} {5} {2} 1'
+                     .format(group, k + 1, quoted, alt, comp, ch, ent, seq, ins, x, y, z, occ, label_seq))
     return '\n'.join(lines + ['#', ''])
 
 
@@ -87,18 +90,19 @@ def two_domain_coords(n_struct=30, n_res=120, hinge=60, seed=0):
     return np.array(out)
 
 
-def write_bank(directory, coords, names=None, drop=None, chain_of=None):
+def write_bank(directory, coords, names=None, drop=None, chain_of=None, rna=False):
     """Writes one CIF per structure (chain A, CA atoms); drop maps a structure index to residue numbers to leave out;
-    chain_of maps a structure index to another chain ID."""
+    chain_of maps a structure index to another chain ID; rna=True writes an RNA chain (C1' atoms) instead."""
     os.makedirs(directory, exist_ok=True)
     names = names or ['pdb_0000{0:04d}+01'.format(i) for i in range(len(coords))]
     drop = drop or {}
     chain_of = chain_of or {}
     for i, (name, x) in enumerate(zip(names, coords)):
-        atoms = [('ATOM', 'CA', '.', 'ALA', '1', chain_of.get(i, 'A'), r + 1, '?', *x[r], 1.0)
+        atom, comp = ("C1'", 'G') if rna else ('CA', 'ALA')
+        atoms = [('ATOM', atom, '.', comp, '1', chain_of.get(i, 'A'), r + 1, '?', *x[r], 1.0)
                  for r in range(len(x)) if r + 1 not in drop.get(i, ())]
         with open(os.path.join(directory, name + '.cif'), 'w') as f:
-            f.write(make_cif(name, atoms))
+            f.write(make_cif(name, atoms, entity_poly=(('1', 'polyribonucleotide' if rna else 'polypeptide(L)'),)))
     return names
 
 
@@ -140,6 +144,19 @@ class TestReadPoints(TempDirTestCase):
         atoms += [('HETATM', 'CA', '.', 'CA', '3', 'A', 101, '?', 9, 9, 9, 1.0)]       # calcium: no backbone
         path = self.write('old.cif', make_cif('old', atoms, entity_poly=None))
         self.assertEqual(list(analysiscommonutils.read_points(path, ['A'])), [('protein', 'A', 1, '?')])
+
+    def test_banks_without_entity_poly_skip_nucleotide_ligands(self):
+        # DEC2026 (PR #243 review): a free ATP bound to chain A has C1', O4' and P and auth_asym_id A, but it is not a
+        # polymer residue (label_seq_id '.'); an RNA nucleotide in the same chain is still read
+        atoms = [('ATOM', a, '.', 'GLY', '1', 'A', 1, '?', i, 0, 0, 1.0) for i, a in enumerate(['N', 'CA', 'C'])]
+        atoms += [('ATOM', a, '.', 'G', '1', 'A', 2, '?', 5 + i, 0, 0, 1.0) for i, a in enumerate(["C1'", "O4'", 'P'])]
+        atoms += [('HETATM', a, '.', 'ATP', '3', 'A', 501, '?', 9 + i, 9, 9, 1.0, '.')
+                  for i, a in enumerate(["C1'", "O4'", 'PA'])]
+        atoms += [('HETATM', a, '.', 'ATP', '3', 'A', 502, '?', 12 + i, 9, 9, 1.0, '.')
+                  for i, a in enumerate(["C1'", "O4'", 'P'])]
+        path = self.write('old_atp.cif', make_cif('old_atp', atoms, entity_poly=None))
+        self.assertEqual(sorted(analysiscommonutils.read_points(path, ['A'])),
+                         [('nucleic', 'A', 2, '?'), ('protein', 'A', 1, '?')])
 
     def test_structure_source(self):
         self.assertEqual(analysiscommonutils.structure_source('AF-P60174-F1+01.cif'), 'AlphaFold')
@@ -200,6 +217,21 @@ class TestPositionSets(TempDirTestCase):
         self.assertEqual(len(os.listdir(pdir)), 12)
         np.testing.assert_allclose(a[2], b[2], atol=1e-3, equal_nan=True)
 
+    def test_points_cache_belongs_to_its_bank(self):
+        # DEC2026 (PR #243 review): another bank with the same file names, older than the cache, is read from its own
+        # files, not from the points cached for the first bank
+        pdir = os.path.join(self.tmp, 'points')
+        os.makedirs(pdir)
+        other = os.path.join(self.tmp, 'other_bank')
+        write_bank(other, two_domain_coords(n_struct=12, seed=5) + 100.0, names=self.names)
+        for f in os.listdir(other):
+            os.utime(os.path.join(other, f), (1e9, 1e9))     # older than any cache file
+        with quiet():
+            a = analysiscommonutils.load_bank_points(os.path.join(self.tmp, 'bank'), ['A'], points_dir=pdir)
+            b = analysiscommonutils.load_bank_points(other, ['A'], points_dir=pdir)
+        self.assertEqual(len(os.listdir(pdir)), 24)
+        self.assertGreater(np.nanmin(np.abs(a[2][:, :10] - b[2][:, :10])), 1.0)
+
     def test_exclude(self):
         with quiet():
             names, _, _ = analysiscommonutils.load_bank_points(os.path.join(self.tmp, 'bank'), ['A'],
@@ -229,6 +261,36 @@ class TestRigidCore(unittest.TestCase):
         self.assertLess(np.nanmax(self.core['spread'][core]), last_cutoff)
         self.assertGreaterEqual(len(core), rigidcoreutils.MIN_FIT)
         self.assertLess(np.nanmedian(self.core['rmsd']), last_cutoff)
+
+    def test_core_reports_its_last_cutoff(self):
+        # DEC2026 (PR #243 review): final_cutoff is the last cutoff reached; stopped_early when it is not 2 A
+        self.assertEqual(self.core['final_cutoff'], self.core['history'][-1][0])
+        self.assertEqual(self.core['stopped_early'], self.core['final_cutoff'] != rigidcoreutils.LADDER[-1])
+        self.assertEqual(self.core['seed_kind'], 'protein')
+        X = two_domain_coords(n_struct=12, n_res=45, hinge=45)  # one domain, 45 positions: trimming soon leaves fewer than 40
+        X[:, 30:] += np.random.default_rng(1).normal(0, 4, (12, 15, 3))
+        with quiet():
+            res = rigidcoreutils.superposition_core(X, ['protein'] * 45, np.ones(45, bool))
+        self.assertTrue(res['stopped_early'])
+        self.assertNotEqual(res['final_cutoff'], rigidcoreutils.LADDER[-1])
+
+    def test_nucleic_only_core(self):
+        # DEC2026: a bank without protein positions (RNA only) is seeded with its nucleic-acid positions
+        with quiet():
+            res = rigidcoreutils.superposition_core(self.X, ['nucleic'] * self.X.shape[1],
+                                                    np.ones(self.X.shape[1], bool))
+        self.assertEqual(res['seed_kind'], 'nucleic')
+        self.assertTrue(res['was_fitted'].all())
+        np.testing.assert_array_equal(res['core'], self.core['core'])
+
+    def test_no_structure_fitted_is_an_error(self):
+        # DEC2026 (PR #243 review): 12 structures, each missing a different 2 of 41 positions, so every position is
+        # in 90% of the structures but no structure has 40 of them
+        X = two_domain_coords(n_struct=12, n_res=41, hinge=41)
+        for i in range(12):
+            X[i, [2 * i % 41, (2 * i + 1) % 41]] = np.nan
+        with quiet(), self.assertRaises(ValueError):
+            rigidcoreutils.superposition_core(X, ['protein'] * 41, np.ones(41, bool))
 
     def test_two_bodies_meet_at_the_hinge(self):
         self.assertEqual(len(self.bodies), 2)
@@ -355,6 +417,15 @@ class TestPCA(unittest.TestCase):
         self.assertEqual(len(set(labels[state == 0])), 1)
         self.assertEqual(len(set(labels[state == 1])), 1)
         self.assertNotEqual(labels[0], labels[1])
+
+    def test_distance_features_match_the_full_matrix(self):
+        # DEC2026: only the sampled pairs are computed; same values as the full distance matrix
+        X = two_domain_coords(n_struct=4, n_res=30, hinge=15)
+        feats, (pi, pj) = pcautils.distance_features(X, max_pairs=100)
+        self.assertEqual(feats.shape, (4, 100))
+        for k in range(4):
+            v, _ = pcautils.coords_to_distvec(X[k], tri_idx=(pi, pj))
+            np.testing.assert_allclose(feats[k], v)
 
     def test_iterative_fit_removes_rigid_motion(self):
         X = two_domain_coords(n_struct=10)
@@ -516,6 +587,58 @@ class TestAnalysisScript(TempDirTestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn('only 0 structures contain chain Z', proc.stderr)
         self.assertNotIn('Traceback', proc.stderr)
+
+    def test_common_rna_only_bank(self):
+        # DEC2026 (PR #243 review): an RNA-only bank gets a superposition core (nucleic seed) and rigid bodies
+        bank = os.path.join(self.tmp, 'resid_bank')
+        write_bank(bank, two_domain_coords(n_struct=16), rna=True)
+        out = os.path.join(self.tmp, 'out_rna')
+        proc = self.run_script(['common', bank, out, '--pca', 'superpose'])
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+        self.assertIn('seed core: 120 nucleic positions', proc.stdout)
+        self.assertIn('2 rigid bodies', proc.stdout)
+        for f in ('rigid_core/bodies.csv', 'rigid_core/core_rmsd_by_structure.csv', 'pca/pca_scores.csv'):
+            self.assertTrue(os.path.exists(os.path.join(out, f)), f)
+
+    def test_common_rigid_bodies_without_superposition_core(self):
+        # DEC2026 (PR #243 review): the rigid bodies do not depend on the superposition core. Each structure misses a
+        # different stretch, so no position is in 90% of the structures (the seed of the superposition core).
+        bank = os.path.join(self.tmp, 'resid_bank')
+        # 40 structures, each missing one of 6 blocks of 20 residues: every position is in ~85% of the structures
+        coords = two_domain_coords(n_struct=40)
+        write_bank(bank, coords, drop={i: range(20 * (i % 6) + 1, 20 * (i % 6) + 21) for i in range(40)})
+        out = os.path.join(self.tmp, 'out_nocore')
+        proc = self.run_script(['common', bank, out, '--pca', 'distance', '--occ-protein', '0.5'])
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+        self.assertIn('superposition core skipped', proc.stdout)
+        self.assertIn('--- Rigid bodies', proc.stdout)
+        self.assertTrue(os.path.exists(os.path.join(out, 'rigid_core', 'bodies.csv')))
+        self.assertTrue(os.path.exists(os.path.join(out, 'report.pdf')))
+
+    def test_common_small_bank_skips_rigid_bodies(self):
+        # DEC2026 (PR #243 review): below 10 structures the rigid bodies are skipped with a warning
+        bank = os.path.join(self.tmp, 'resid_bank')
+        write_bank(bank, two_domain_coords(n_struct=8))
+        out = os.path.join(self.tmp, 'out_small')
+        proc = self.run_script(['common', bank, out, '--pca', 'distance'])
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+        self.assertIn('only 8 structures', proc.stdout)
+        self.assertIn('this is not a finding of no rigid bodies', proc.stdout)
+        self.assertNotIn('--- Rigid bodies', proc.stdout)
+        self.assertFalse(os.path.exists(os.path.join(out, 'rigid_core', 'bodies.csv')))
+        self.assertTrue(os.path.exists(os.path.join(out, 'rigid_core', 'core_rmsd_by_structure.csv')))
+        self.assertTrue(os.path.exists(os.path.join(out, 'report.pdf')))
+
+    def test_summary_overwrite_keeps_a_custom_cache(self):
+        # DEC2026 (PR #243 review): --overwrite does not delete a --cache file kept inside the output directory
+        bank = os.path.join(self.tmp, 'TIM', 'raw_bank')
+        write_bank(bank, two_domain_coords(n_struct=2), names=['pdb_00001ag1+01', 'pdb_00009zzz+01'])
+        out = os.path.join(self.tmp, 'TIM', 'SUMMARY')
+        cache = self.write(os.path.join('TIM', 'SUMMARY', 'cache', 'my_cache.json'), json.dumps({}))
+        for _ in range(2):
+            proc = self.run_script(['summary', bank, out, '--offline', '--cache', cache, '--overwrite'])
+            self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+            self.assertTrue(os.path.exists(cache))
 
     def test_summary_offline_with_cache(self):
         bank = os.path.join(self.tmp, 'TIM', 'raw_bank')

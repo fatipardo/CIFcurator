@@ -101,16 +101,25 @@ def eps_text(args):
     return '{0} A'.format(args.eps) if args.dbscan_scale == 'angstrom' else '{0} (standardized)'.format(args.eps)
 
 
-def prepare_outdir(outdir, overwrite):
+def prepare_outdir(outdir, overwrite, keep=None):
     """
     Creates the output directory; refuses to write into one with results unless --overwrite is given.
 
     DEC2026: with --overwrite the results of the previous run are deleted first (except KEEP_ON_OVERWRITE), so no file
     of an earlier run (e.g. a plot or table that this run does not write) is left behind. Only a directory written by
     an earlier run of this script (it has run.log) is emptied, so a wrong output path cannot delete other files.
+    keep: DEC2026: one more file to keep, e.g. a --cache file inside outdir (its top folder is kept if it is in one).
     """
+    extra = ()
+    if keep:
+        try:
+            first = os.path.relpath(os.path.realpath(keep), os.path.realpath(outdir)).split(os.sep)[0]
+        except ValueError:          # another drive (Windows)
+            first = os.pardir
+        if first not in (os.curdir, os.pardir):
+            extra = (first,)
     if os.path.isdir(outdir):
-        content = [f for f in os.listdir(outdir) if f not in KEEP_ON_OVERWRITE + ('.DS_Store',)]
+        content = [f for f in os.listdir(outdir) if f not in KEEP_ON_OVERWRITE + extra + ('.DS_Store',)]
         if content and not overwrite:
             sys.exit('ERROR: {0} already has results ({1} ...). Use --overwrite to replace them, or choose another '
                      'output directory.'.format(outdir, ', '.join(sorted(content)[:3])))
@@ -142,7 +151,7 @@ def run_header(mode, input_dir):
 #################
 
 def run_summary(args):
-    prepare_outdir(args.outdir, args.overwrite)
+    prepare_outdir(args.outdir, args.overwrite, keep=args.cache)
     sys.stdout = Tee(os.path.join(args.outdir, 'run.log'))
     name = args.name or os.path.basename(os.path.normpath(os.path.dirname(os.path.abspath(args.bank_dir)))) or 'bank'
     cache = args.cache or os.path.join(args.outdir, 'api_cache.json')
@@ -360,10 +369,16 @@ def run_common(args):
                             effect))
 
     # --- Stage C: rigid-core analysis
+    # DEC2026: two independent parts. C1, the superposition core (seeded with protein positions, or nucleic-acid
+    # positions for banks without enough protein), and C2, the distance statistics and rigid bodies, which need no
+    # superposition: C2 runs even when C1 fails (e.g. an RNA-only bank), and is skipped for banks of fewer than
+    # rigidcoreutils.MIN_PAIR_STRUCTURES structures, too few for a meaningful standard deviation.
     core_res, bodies, scan, separation = None, [], [], []
     bodies_stopped = False
     sd = None
+    fitted_all = None
     occ_idx = np.flatnonzero(occ_set)
+    Xo = X[:, occ_idx]
     if not args.skip_rigid and len(occ_idx) < rigidcoreutils.MIN_FIT:
         warnings.append('only {0} positions are in the occupancy set (present in at least {1:.0%} of the structures '
                         'for protein, {2:.0%} for nucleic acids), so the rigid-core analysis is skipped. Lower '
@@ -372,62 +387,77 @@ def run_common(args):
     elif not args.skip_rigid:
         print()
         print('--- Rigid core by iterative superposition ({0} positions in the occupancy set)'.format(len(occ_idx)))
-        Xo = X[:, occ_idx]
         try:
             core_res = rigidcoreutils.superposition_core(Xo, [kinds[j] for j in occ_idx],
                                                          np.ones(len(occ_idx), bool))
         except ValueError as err:
-            warnings.append('rigid-core analysis skipped: {0}.'.format(err))
-    if core_res is not None:
-        print()
-        print('--- Standard deviation of every interatomic distance')
-        cnt, mean, sd = rigidcoreutils.pair_distance_stats(Xo)
-        np.save(os.path.join(args.outdir, 'rigid_core', 'pair_sd.npy'), sd.astype(np.float32))
-        print('--- Largest rigid clique at each cutoff')
-        scan = rigidcoreutils.cutoff_scan(sd, cap=args.clique_cap)
-        for row in scan:
-            print('  stdev < {0:.2f} A: {1} rigid pairs, largest clique {2}'.format(row[0], row[1], clique_size(row)))
-        if not all(row[4] for row in scan):
-            # DEC2026: the search for a clique larger than the greedy one reached --clique-cap at some cutoffs
-            warnings.append('at some cutoffs of the rigid-clique scan the search reached its limit (--clique-cap {0}), '
-                            'so the largest clique shown there (>=) is the largest found, not proven to be the '
-                            'largest. The rigid bodies are not affected.'.format(args.clique_cap))
-        print('--- Rigid bodies (stdev < {0:.1f} A)'.format(args.rigid_cutoff))
-        # DEC2026: a very large or noisy bank can make the clique search too long; the run then goes on without
-        # rigid bodies (the rigid core and the PCA are still reported)
-        try:
-            bodies = rigidcoreutils.rigid_bodies(sd, cutoff=args.rigid_cutoff, cap=args.clique_cap)
-        except rigidcoreutils.CliqueSearchTooLarge as err:
-            bodies, bodies_stopped = [], True
-            warnings.append('the search for rigid bodies was stopped: {0} (--clique-cap). The rigid core and the PCA '
-                            'are not affected. Rerun with a smaller --rigid-cutoff (e.g. {1:g}), which leaves fewer '
-                            'rigid pairs, or a larger --clique-cap (slower).'.format(err, args.rigid_cutoff / 2))
-        separation = rigidcoreutils.body_separation(sd, bodies)
-        if len(bodies) >= 2:
-            shared = sorted(set(bodies[0]['largest']) & set(bodies[1]['largest']))
-            print('the largest cliques of bodies 1 and 2 share {0} positions: {1}'.format(
-                len(shared), analysiscommonutils.segments([numbers[occ_idx[i]] for i in shared]) or 'none'))
-        fitted_all = np.full_like(X, np.nan)
-        fitted_all[:, occ_idx] = core_res['fitted']
-        np.save(os.path.join(args.outdir, 'rigid_core', 'fitted_coords.npy'), fitted_all)
-        pd.DataFrame({'structure': names, 'source': source, 'core_points': core_res['n_core_points'],
-                      'superposed': core_res['was_fitted'], 'core_rmsd_A': np.round(core_res['rmsd'], 3)}).to_csv(
-            os.path.join(args.outdir, 'rigid_core', 'core_rmsd_by_structure.csv'), index=False)
-        pd.DataFrame(scan, columns=['sd_cutoff_A', 'rigid_pairs', 'density', 'largest_clique', 'exact']).to_csv(
-            os.path.join(args.outdir, 'rigid_core', 'cutoff_scan.csv'), index=False)
-        brows = []
-        for b, body in enumerate(bodies):
-            for i in body['members']:
-                j = occ_idx[i]
-                brows.append((b + 1, keys[j][1], keys[j][2], keys[j][3],
-                              body['clique_count'][i], body['n_cliques'], int(i in body['largest'])))
-        pd.DataFrame(brows, columns=['body', 'chain', 'bank_resnum', 'ins', 'n_cliques_containing',
-                                     'n_cliques_in_body', 'in_largest_clique']).to_csv(
-            os.path.join(args.outdir, 'rigid_core', 'bodies.csv'), index=False)
-        not_fit = int((~core_res['was_fitted']).sum())
-        if not_fit:
-            warnings.append('{0} structures have fewer than {1} core positions and could not be superposed in the '
-                            'rigid-core analysis.'.format(not_fit, rigidcoreutils.MIN_FIT))
+            warnings.append('superposition core skipped: {0}. The distance statistics and rigid bodies do not need '
+                            'it.'.format(err))
+        if core_res is not None:
+            if core_res['final_cutoff'] is None:
+                warnings.append('the superposition-core search stopped before its first cutoff ({0:g} A): a smaller '
+                                'core would have fewer than {1} positions, so the seed core is kept.'.format(
+                                    rigidcoreutils.LADDER[0], max(rigidcoreutils.MIN_CORE, rigidcoreutils.MIN_FIT)))
+            fitted_all = np.full_like(X, np.nan)
+            fitted_all[:, occ_idx] = core_res['fitted']
+            np.save(os.path.join(args.outdir, 'rigid_core', 'fitted_coords.npy'), fitted_all)
+            pd.DataFrame({'structure': names, 'source': source, 'core_points': core_res['n_core_points'],
+                          'superposed': core_res['was_fitted'], 'core_rmsd_A': np.round(core_res['rmsd'], 3)}).to_csv(
+                os.path.join(args.outdir, 'rigid_core', 'core_rmsd_by_structure.csv'), index=False)
+            not_fit = int((~core_res['was_fitted']).sum())
+            if not_fit:
+                warnings.append('{0} structures have fewer than {1} core positions and could not be superposed in the '
+                                'rigid-core analysis.'.format(not_fit, rigidcoreutils.MIN_FIT))
+
+        if len(names) < rigidcoreutils.MIN_PAIR_STRUCTURES:
+            warnings.append('only {0} structures: the rigid bodies come from the standard deviation of every '
+                            'interatomic distance, which needs at least {1} structures, so the distance statistics '
+                            'and the rigid-body search are skipped (this is not a finding of no rigid bodies). The '
+                            'superposition core and the PCA are not affected.'.format(
+                                len(names), rigidcoreutils.MIN_PAIR_STRUCTURES))
+        else:
+            print()
+            print('--- Standard deviation of every interatomic distance')
+            cnt, mean, sd = rigidcoreutils.pair_distance_stats(Xo)
+            np.save(os.path.join(args.outdir, 'rigid_core', 'pair_sd.npy'), sd.astype(np.float32))
+            print('--- Largest rigid clique at each cutoff')
+            scan = rigidcoreutils.cutoff_scan(sd, cap=args.clique_cap)
+            for row in scan:
+                print('  stdev < {0:.2f} A: {1} rigid pairs, largest clique {2}'.format(row[0], row[1],
+                                                                                        clique_size(row)))
+            if not all(row[4] for row in scan):
+                # DEC2026: the search for a clique larger than the greedy one reached --clique-cap at some cutoffs
+                warnings.append('at some cutoffs of the rigid-clique scan the search reached its limit (--clique-cap '
+                                '{0}), so the largest clique shown there (>=) is the largest found, not proven to be '
+                                'the largest. The rigid bodies are not affected.'.format(args.clique_cap))
+            print('--- Rigid bodies (stdev < {0:.1f} A)'.format(args.rigid_cutoff))
+            # DEC2026: a very large or noisy bank can make the clique search too long; the run then goes on without
+            # rigid bodies (the rigid core and the PCA are still reported)
+            try:
+                bodies = rigidcoreutils.rigid_bodies(sd, cutoff=args.rigid_cutoff, cap=args.clique_cap)
+            except rigidcoreutils.CliqueSearchTooLarge as err:
+                bodies, bodies_stopped = [], True
+                warnings.append('the search for rigid bodies was stopped: {0} (--clique-cap). The rigid core and the '
+                                'PCA are not affected. Rerun with a smaller --rigid-cutoff (e.g. {1:g}; for a Cas9-size '
+                                'bank 0.6 was needed), which leaves fewer rigid pairs, or a larger --clique-cap '
+                                '(slower). The page "Largest rigid clique at each cutoff" helps to choose.'.format(
+                                    err, args.rigid_cutoff / 2))
+            separation = rigidcoreutils.body_separation(sd, bodies)
+            if len(bodies) >= 2:
+                shared = sorted(set(bodies[0]['largest']) & set(bodies[1]['largest']))
+                print('the largest cliques of bodies 1 and 2 share {0} positions: {1}'.format(
+                    len(shared), analysiscommonutils.segments([numbers[occ_idx[i]] for i in shared]) or 'none'))
+            pd.DataFrame(scan, columns=['sd_cutoff_A', 'rigid_pairs', 'density', 'largest_clique', 'exact']).to_csv(
+                os.path.join(args.outdir, 'rigid_core', 'cutoff_scan.csv'), index=False)
+            brows = []
+            for b, body in enumerate(bodies):
+                for i in body['members']:
+                    j = occ_idx[i]
+                    brows.append((b + 1, keys[j][1], keys[j][2], keys[j][3],
+                                  body['clique_count'][i], body['n_cliques'], int(i in body['largest'])))
+            pd.DataFrame(brows, columns=['body', 'chain', 'bank_resnum', 'ins', 'n_cliques_containing',
+                                         'n_cliques_in_body', 'in_largest_clique']).to_csv(
+                os.path.join(args.outdir, 'rigid_core', 'bodies.csv'), index=False)
 
     # positions table
     spread = np.full(len(keys), np.nan)
@@ -436,10 +466,10 @@ def run_common(args):
     if core_res is not None:
         spread[occ_idx] = core_res['spread']
         in_core[occ_idx] = core_res['core']
-        for b, body in enumerate(bodies):
-            for i in body['members']:
-                tag = '{0}{1}'.format(b + 1, '*' if i in body['largest'] else '')
-                body_col[occ_idx[i]] = (body_col[occ_idx[i]] + ',' if body_col[occ_idx[i]] else '') + tag
+    for b, body in enumerate(bodies):
+        for i in body['members']:
+            tag = '{0}{1}'.format(b + 1, '*' if i in body['largest'] else '')
+            body_col[occ_idx[i]] = (body_col[occ_idx[i]] + ',' if body_col[occ_idx[i]] else '') + tag
     pd.DataFrame({'kind': kinds, 'chain': [k[1] for k in keys], 'bank_resnum': [k[2] for k in keys],
                   'ins': [k[3] for k in keys],
                   'occupancy': occupancy, 'in_occupancy_set': occ_set.astype(int), 'in_common_set': common.astype(int),
@@ -458,8 +488,7 @@ def run_common(args):
                         'or leave out the structures listed in "Structures that shrink the common set" with '
                         '--exclude.{1}'.format(int(common.sum()), hint))
     else:
-        pca = compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, occ_idx,
-                          fitted_all if core_res is not None else None, warnings)
+        pca = compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, occ_idx, fitted_all, warnings)
     write_common_report(args, chains, names, keys, kinds, source, numbers, occupancy, occ_set, common, occ_idx, diag,
                         greedy, core_res, sd, scan, bodies, separation, pca, warnings, n_read, bodies_stopped)
 
@@ -602,23 +631,42 @@ def write_common_report(args, chains, names, keys, kinds, source, numbers, occup
                    col_widths=[0.07, 0.38, 0.25, 0.18, 0.1])
 
     # --- Rigid core section: title, summary and results above the spread profile
-    if core_res is not None:
+    # DEC2026: the superposition core (core_res) and the distance statistics / rigid bodies (sd) are independent;
+    # the section shows whichever was computed
+    if core_res is not None or sd is not None:
         sec = ['What it shows: the residues whose positions are the same in every structure, and the parts of the '
-               'protein that move as one piece. All structures are superposed onto their mean using only the core; '
-               'residues that spread more than a cutoff are dropped, and the cutoff is lowered step by step from '
-               '{0:g} A to {1:g} A, so the core shrinks onto what holds still. Then, without any superposition, the '
-               'standard deviation of every interatomic distance over the structures shows which residues keep their '
-               'distances: groups of residues whose distances all vary by less than {2:.1f} A are rigid '
-               'bodies.'.format(rigidcoreutils.LADDER[0], rigidcoreutils.LADDER[-1], args.rigid_cutoff),
+               'molecule that move as one piece. All structures are superposed onto their mean using only the core '
+               '(seeded with the protein positions, or the nucleic-acid positions when there are fewer than {3} '
+               'protein positions); residues that spread more than a cutoff are dropped, and the cutoff is lowered '
+               'step by step from {0:g} A to {1:g} A, so the core shrinks onto what holds still. Then, without any '
+               'superposition, the standard deviation of every interatomic distance over the structures shows which '
+               'residues keep their distances: groups of residues whose distances all vary by less than {2:.1f} A '
+               'are rigid bodies.'.format(rigidcoreutils.LADDER[0], rigidcoreutils.LADDER[-1], args.rigid_cutoff,
+                                          rigidcoreutils.MIN_FIT),
                '',
-               '## Results',
-               'Superposition core: {0} positions; {1} of {2} structures superposed; core RMSD median {3:.2f} A '
-               '(range {4:.2f}-{5:.2f} A).'.format(int(core_res['core'].sum()), int(core_res['was_fitted'].sum()),
-                                                   len(names), np.nanmedian(core_res['rmsd']),
-                                                   np.nanmin(core_res['rmsd']), np.nanmax(core_res['rmsd'])),
-               ('Rigid bodies at stdev < {0:.1f} A: search stopped (see the warnings on the first page).'.format(
-                   args.rigid_cutoff) if bodies_stopped else
-                'Rigid bodies at stdev < {0:.1f} A: {1}.'.format(args.rigid_cutoff, len(bodies)))]
+               '## Results']
+        if core_res is not None:
+            cut = core_res['final_cutoff']
+            sec.append('Superposition core: {0} {1}-seeded positions; {2} of {3} structures superposed; core RMSD '
+                       'median {4:.2f} A (range {5:.2f}-{6:.2f} A).'.format(
+                           int(core_res['core'].sum()), core_res['seed_kind'], int(core_res['was_fitted'].sum()),
+                           len(names), np.nanmedian(core_res['rmsd']), np.nanmin(core_res['rmsd']),
+                           np.nanmax(core_res['rmsd'])))
+            if core_res['stopped_early']:
+                sec.append('The core search stopped {0}: a smaller cutoff would have left fewer than {1} positions, so '
+                           'the core may hold residues spreading more than {2:g} A.'.format(
+                               'at {0:g} A'.format(cut) if cut is not None else
+                               'before its first cutoff ({0:g} A)'.format(rigidcoreutils.LADDER[0]),
+                               max(rigidcoreutils.MIN_CORE, rigidcoreutils.MIN_FIT), rigidcoreutils.LADDER[-1]))
+        else:
+            sec.append('Superposition core: not computed (see the warnings on the first page).')
+        if sd is None:
+            sec.append('Rigid bodies: not computed (see the warnings on the first page).')
+        elif bodies_stopped:
+            sec.append('Rigid bodies at stdev < {0:.1f} A: search stopped (see the warnings on the first page).'.format(
+                args.rigid_cutoff))
+        else:
+            sec.append('Rigid bodies at stdev < {0:.1f} A: {1}.'.format(args.rigid_cutoff, len(bodies)))
         for b, body in enumerate(bodies):
             sec.append('  body {0}: largest clique {1} positions ({2}); {3} positions in any of its {4} cliques'.format(
                 b + 1, len(body['largest']),
@@ -630,22 +678,28 @@ def write_common_report(args, chains, names, keys, kinds, source, numbers, occup
                 len(shared), analysiscommonutils.segments([numbers[occ_idx[i]] for i in shared]) or 'none'))
         for lab, med, p90 in separation:
             sec.append('  stdev of distances {0}: median {1:.2f} A, 90th percentile {2:.2f} A'.format(lab, med, p90))
-        sec += ['', 'Below: the spread of each residue about the mean after the superposition. Orange points are '
-                    'the residues of the rigid core; the dashed line is the {0:g} A cutoff, the last step of the core '
-                    'search, so core residues lie below it.'.format(rigidcoreutils.LADDER[-1])]
-        chain_of = [keys[j][1] for j in occ_idx]
-        nch = len(dict.fromkeys(chain_of))
+        if core_res is not None:
+            cut = core_res['final_cutoff']
+            sec += ['', 'Below: the spread of each residue about the mean after the superposition. Orange points are '
+                        'the residues of the rigid core' +
+                        ('; the dashed line is the {0:g} A cutoff, the last step reached by the core search, so core '
+                         'residues lie below it.'.format(cut) if cut is not None else '.')]
         fig, top = rep.section_page('Rigid core', sec)
-        gs = fig.add_gridspec(nch, 1, left=0.1, right=0.95, top=top - 0.03,
-                              bottom=max(0.08, top - 0.03 - 0.3 * nch), hspace=0.7)
-        rigidcoreutils.plot_spread_profile([numbers[j] for j in occ_idx], core_res['spread'], core_res['core'],
-                                           chain_of, axes=[fig.add_subplot(gs[k, 0]) for k in range(nch)])
+        if core_res is not None:
+            chain_of = [keys[j][1] for j in occ_idx]
+            nch = len(dict.fromkeys(chain_of))
+            gs = fig.add_gridspec(nch, 1, left=0.1, right=0.95, top=top - 0.03,
+                                  bottom=max(0.08, top - 0.03 - 0.3 * nch), hspace=0.7)
+            rigidcoreutils.plot_spread_profile([numbers[j] for j in occ_idx], core_res['spread'], core_res['core'],
+                                               chain_of, axes=[fig.add_subplot(gs[k, 0]) for k in range(nch)],
+                                               cutoff=core_res['final_cutoff'])
         rep.save(fig)
-        rep.table_page('Largest rigid clique at each cutoff', ['stdev cutoff (A)', 'rigid pairs', 'density',
-                                                               'largest clique'],
-                       [['{0:.2f}'.format(r[0]), r[1], '{0:.3f}'.format(r[2]), clique_size(r)] for r in scan])
-        nprot = sum(1 for j in occ_idx if kinds[j] == 'protein')
-        rep.figure(rigidcoreutils.plot_pair_sd_matrix(sd, list(range(len(occ_idx))), bodies, protein_count=nprot))
+        if sd is not None:
+            rep.table_page('Largest rigid clique at each cutoff', ['stdev cutoff (A)', 'rigid pairs', 'density',
+                                                                   'largest clique'],
+                           [['{0:.2f}'.format(r[0]), r[1], '{0:.3f}'.format(r[2]), clique_size(r)] for r in scan])
+            nprot = sum(1 for j in occ_idx if kinds[j] == 'protein')
+            rep.figure(rigidcoreutils.plot_pair_sd_matrix(sd, list(range(len(occ_idx))), bodies, protein_count=nprot))
 
     # --- PCA section: title, summary and results above the plots by cluster and by origin
     if pca is None:
@@ -759,16 +813,20 @@ RIGID_HELP = r"""Rigid bodies (--rigid-cutoff, --clique-cap):
 
   Choosing the cutoff:
     - 2.0 A (default) works for small and medium proteins (TIM, ~250 residues: a few seconds).
-    - Large proteins with many structures (Cas9, ~1000 residues) can reach the limit at 2.0 A. Rerun with a
-      smaller cutoff, e.g. --rigid-cutoff 1.5 or 1.0. A smaller cutoff gives smaller, stricter rigid bodies.
+    - Large proteins with many structures (Cas9, ~1100 residues) can reach the limit at 2.0 A. Rerun with a
+      smaller cutoff. A smaller cutoff gives smaller, stricter rigid bodies. For a real Cas9 bank (121
+      structures) every cutoff from 0.75 to 2.0 A still reached the limit; 0.6 A gave 3 rigid bodies and
+      0.5 A gave 1 (under 10 s each).
     - The page 'Largest rigid clique at each cutoff' of the report (cutoff_scan.csv) shows how the largest
       rigid group grows with the cutoff; a cutoff just past the jump in that curve is a good choice.
     - --clique-cap N lets the search run longer (time grows roughly in proportion to N); use it when you want
       to keep a larger cutoff.
     - --skip-rigid skips the rigid-body analysis and runs only the PCA.
+    - Banks of fewer than 10 structures get the superposition core but no rigid bodies (too few structures
+      for the standard deviation of a distance).
 
   Example (large protein):
-    CIFcurator_analysis.py common ./CAS9/resid_bank ./CAS9/ANALYSIS --pca distance --rigid-cutoff 1.5
+    CIFcurator_analysis.py common ./CAS9/resid_bank ./CAS9/ANALYSIS --pca distance --rigid-cutoff 0.6
 """
 
 p_com = sub.add_parser('common', help='Rigid cores and PCA of a residue-standardized bank (resid_bank)',
@@ -796,8 +854,8 @@ p_com.add_argument('--occ-nucleic', type=float, default=0.50, metavar='F',
                    help='Fraction of structures a nucleic position must be in to enter the rigid-core analysis')
 p_com.add_argument('--rigid-cutoff', type=float, default=2.0, metavar='A',
                    help='A residue pair is rigid when the standard deviation of its distance is below this (A). '
-                        'For large proteins (e.g. Cas9) try 1.5 or 1.0 if the rigid-body search stops; see '
-                        '"Rigid bodies" below')
+                        'For large proteins (e.g. Cas9) the rigid-body search may stop; a much smaller cutoff '
+                        '(0.6 for Cas9) is then needed, see "Rigid bodies" below')
 p_com.add_argument('--skip-rigid', action='store_true', help='Run only the PCA')
 p_com.add_argument('--clique-cap', type=int, default=rigidcoreutils.CLIQUE_CAP, metavar='N',
                    help='Steps of the rigid-body search before it stops (the run then goes on without rigid bodies). '
