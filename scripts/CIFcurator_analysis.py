@@ -247,8 +247,7 @@ def match_labels(names, path, column):
     key_col = 'FileName' if 'FileName' in tab.columns else tab.columns[0]
 
     def stem(x):
-        x = re.sub(r'^\d+_', '', os.path.basename(str(x)))
-        return x.split('.')[0]
+        return os.path.basename(str(x)).removesuffix('.cif')
 
     by_file = {stem(k): v for k, v in zip(tab[key_col], tab[column])}
     by_id = {}
