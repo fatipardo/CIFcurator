@@ -488,7 +488,8 @@ def body_separation(sd, bodies):
     Returns
     -------
     list of tuple
-        (label, median, 90th percentile), or an empty list with fewer than two bodies.
+        (label, median, 90th percentile), or an empty list with fewer than two bodies. Median and percentile are NaN
+        when no pair of that selection was observed.
     """
     if len(bodies) < 2:
         return []
@@ -498,6 +499,8 @@ def body_separation(sd, bodies):
         w = sd[np.ix_(ii, jj)]
         w = w[np.triu_indices(len(ii), 1)] if same else w.ravel()
         w = w[~np.isnan(w)]
+        if w.size == 0:     # DEC2026: no pair observed in any structure (e.g. disjoint fragments): not available
+            return float('nan'), float('nan')
         return float(np.median(w)), float(np.percentile(w, 90))
 
     return [('within body 1',) + stats(A, A, True), ('within body 2',) + stats(B, B, True),

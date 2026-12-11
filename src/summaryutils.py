@@ -122,6 +122,14 @@ def query_rcsb(pdb_ids, cache_file=None, offline=False, batch_size=100):
                 if entry is not None:
                     cache[entry['rcsb_id'].upper()] = entry
                     found.add(entry['rcsb_id'].upper())
+            # DEC2026: a failed answer (errors, or no data) does not mean the entries are unknown: they are not cached
+            # as None, so the next run asks for them again
+            if result.get('errors') or result.get('data') is None:
+                missing = [p for p in batch if p not in found]
+                print('WARNING: the RCSB PDB Data API returned an error for a batch of {0} entries ({1}); {2} of them '
+                      'have no metadata in this run and will be asked again next time'.format(
+                          len(batch), str(result.get('errors') or 'no data')[:200], len(missing)))
+                continue
             for p in batch:                       # remember entries the API does not know, so they are not re-asked
                 if p not in found:
                     cache[p] = None

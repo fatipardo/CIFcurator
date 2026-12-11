@@ -101,23 +101,26 @@ def eps_text(args):
     return '{0} A'.format(args.eps) if args.dbscan_scale == 'angstrom' else '{0} (standardized)'.format(args.eps)
 
 
-def prepare_outdir(outdir, overwrite, keep=None):
+def prepare_outdir(outdir, overwrite, keep=()):
     """
     Creates the output directory; refuses to write into one with results unless --overwrite is given.
 
     DEC2026: with --overwrite the results of the previous run are deleted first (except KEEP_ON_OVERWRITE), so no file
     of an earlier run (e.g. a plot or table that this run does not write) is left behind. Only a directory written by
     an earlier run of this script (it has run.log) is emptied, so a wrong output path cannot delete other files.
-    keep: DEC2026: one more file to keep, e.g. a --cache file inside outdir (its top folder is kept if it is in one).
+    keep: DEC2026: files to keep, e.g. the --cache, --labels, --domains or --exclude files when they are inside
+    outdir (their top folder is kept if they are in one). None entries are ignored.
     """
     extra = ()
-    if keep:
+    for path in keep:
+        if not path:
+            continue
         try:
-            first = os.path.relpath(os.path.realpath(keep), os.path.realpath(outdir)).split(os.sep)[0]
+            first = os.path.relpath(os.path.realpath(path), os.path.realpath(outdir)).split(os.sep)[0]
         except ValueError:          # another drive (Windows)
             first = os.pardir
-        if first not in (os.curdir, os.pardir):
-            extra = (first,)
+        if first not in (os.curdir, os.pardir) and first not in extra:
+            extra += (first,)
     if os.path.isdir(outdir):
         content = [f for f in os.listdir(outdir) if f not in KEEP_ON_OVERWRITE + extra + ('.DS_Store',)]
         if content and not overwrite:
@@ -151,7 +154,7 @@ def run_header(mode, input_dir):
 #################
 
 def run_summary(args):
-    prepare_outdir(args.outdir, args.overwrite, keep=args.cache)
+    prepare_outdir(args.outdir, args.overwrite, keep=(args.cache, args.domains))
     sys.stdout = Tee(os.path.join(args.outdir, 'run.log'))
     name = args.name or os.path.basename(os.path.normpath(os.path.dirname(os.path.abspath(args.bank_dir)))) or 'bank'
     cache = args.cache or os.path.join(args.outdir, 'api_cache.json')
@@ -312,7 +315,9 @@ def select_structures_with_chains(args, names, keys, X, chains):
 
 
 def run_common(args):
-    prepare_outdir(args.outdir, args.overwrite)
+    # DEC2026: input files inside outdir are not deleted by --overwrite (--exclude values that are files)
+    prepare_outdir(args.outdir, args.overwrite,
+                   keep=[args.labels] + [v for v in (args.exclude or []) if os.path.isfile(v)])
     sys.stdout = Tee(os.path.join(args.outdir, 'run.log'))
     chains = [c for c in args.chains.split(',') if c]
     warnings = []
@@ -537,6 +542,12 @@ def compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, oc
         cidx = np.flatnonzero(common)
         feature_names = ['{0}-{1}'.format(labels_pos[cidx[a]].replace(' ', ''), labels_pos[cidx[b]].replace(' ', ''))
                          for a, b in zip(pi, pj)]
+    # DEC2026: at least 3 structures and 2 features are needed for 2 PCs (the report plots PC1 against PC2)
+    if feats.shape[0] < 3 or feats.shape[1] < 2:
+        warnings.append('PCA skipped: {0} structures and {1} features are left ({2}); at least 3 structures and 2 '
+                        'features are needed.'.format(feats.shape[0], feats.shape[1],
+                                                      'core-frame filtering' if feats.shape[0] < 3 else '--max-pairs'))
+        return None
     scores, explained, loadings = pcautils.pca_svd(feats)
     npc = min(args.n_pcs, scores.shape[1])
     # DEC2026: DBSCAN on the PCs in Angstrom (see pcautils.dbscan_clusters): the scores divided by sqrt(positions)
@@ -677,7 +688,11 @@ def write_common_report(args, chains, names, keys, kinds, source, numbers, occup
             sec.append('  bodies 1 and 2 share {0} positions: {1}'.format(
                 len(shared), analysiscommonutils.segments([numbers[occ_idx[i]] for i in shared]) or 'none'))
         for lab, med, p90 in separation:
-            sec.append('  stdev of distances {0}: median {1:.2f} A, 90th percentile {2:.2f} A'.format(lab, med, p90))
+            if np.isnan(med):        # DEC2026: no structure has both positions of any pair
+                sec.append('  stdev of distances {0}: not available (no pair observed)'.format(lab))
+            else:
+                sec.append('  stdev of distances {0}: median {1:.2f} A, 90th percentile {2:.2f} A'.format(
+                    lab, med, p90))
         if core_res is not None:
             cut = core_res['final_cutoff']
             sec += ['', 'Below: the spread of each residue about the mean after the superposition. Orange points are '
