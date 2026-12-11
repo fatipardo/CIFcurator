@@ -237,6 +237,16 @@ class TestPositionSets(TempDirTestCase):
         self.assertEqual(len(os.listdir(pdir)), 24)
         self.assertGreater(np.nanmin(np.abs(a[2][:, :10] - b[2][:, :10])), 1.0)
 
+    def test_points_cache_belongs_to_its_chains(self):
+        # DEC2026 (PR #243 review 4): the cache names of different chain lists differ even ignoring case (chains 'AB'
+        # and 'Ab' are one file on macOS) and are not confused by '_' (--chains A,B and a chain 'A_B')
+        pdir = os.path.join(self.tmp, 'points')
+        os.makedirs(pdir)
+        with quiet():
+            for chains in (['AB'], ['Ab'], ['A', 'B'], ['A_B']):
+                analysiscommonutils.load_bank_points(os.path.join(self.tmp, 'bank'), chains, points_dir=pdir)
+        self.assertEqual(len({f.lower() for f in os.listdir(pdir)}), 4 * 12)
+
     def test_exclude(self):
         with quiet():
             names, _, _ = analysiscommonutils.load_bank_points(os.path.join(self.tmp, 'bank'), ['A'],
@@ -750,6 +760,35 @@ class TestAnalysisScript(TempDirTestCase):
             self.assertTrue(os.path.exists(labels) and os.path.exists(exclude))
             with open(os.path.join(out, 'structures_used.csv')) as f:
                 self.assertNotIn(names[0], f.read())
+
+    def test_common_overwrite_with_symlinked_inputs_and_label_named_cluster(self):
+        # DEC2026 (PR #243 review 4): a --labels file that is a symlink inside the output dir is kept by --overwrite;
+        # a bank that is a symlink inside the output dir is refused; a --color-by column named like a column of
+        # pca_scores.csv ('cluster') is written as labels_cluster instead of replacing the DBSCAN clusters
+        bank = os.path.join(self.tmp, 'resid_bank')
+        names = write_bank(bank, two_domain_coords(n_struct=12))
+        target = self.write('labels_elsewhere.csv', 'FileName,cluster\n' +
+                            ''.join('{0}.cif,g{1}\n'.format(n, i % 2) for i, n in enumerate(names)))
+        out = os.path.join(self.tmp, 'out_links')
+        os.makedirs(out)
+        self.write(os.path.join('out_links', 'run.log'), 'earlier run\n')
+        labels = os.path.join(out, 'labels.csv')
+        os.symlink(target, labels)
+        proc = self.run_script(['common', bank, out, '--pca', 'distance', '--labels', labels, '--color-by',
+                                'cluster', '--overwrite'])
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+        self.assertTrue(os.path.islink(labels))
+        with open(os.path.join(out, 'pca', 'pca_scores.csv')) as f:
+            header = f.readline().strip().split(',')
+            rows = [line.strip().split(',') for line in f if line.strip()]
+        self.assertEqual(header[:4], ['structure', 'source', 'cluster', 'labels_cluster'])
+        self.assertTrue(all(r[2].lstrip('-').isdigit() and r[3] in ('g0', 'g1') for r in rows))
+        link_bank = os.path.join(out, 'bank_link')
+        os.symlink(bank, link_bank)
+        proc = self.run_script(['common', link_bank, out, '--pca', 'distance', '--overwrite'])
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn('would delete it', proc.stderr)
+        self.assertTrue(os.path.islink(link_bank) and os.path.islink(labels))
 
     def test_common_pca_skipped_with_one_feature(self):
         # DEC2026 (PR #243 review 2): one distance feature gives one PC; the PCA is skipped with a warning

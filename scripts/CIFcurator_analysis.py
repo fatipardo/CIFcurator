@@ -101,20 +101,34 @@ def eps_text(args):
     return '{0} A'.format(args.eps) if args.dbscan_scale == 'angstrom' else '{0} (standardized)'.format(args.eps)
 
 
+def entries_in_outdir(path, outdir):
+    """
+    DEC2026: the top-level entries of outdir through which path is reached ('.' when path is outdir itself); empty when
+    path is outside outdir. Both the path as given and its target are checked, so an input that is a symlink inside
+    outdir (pointing elsewhere) and an input reached through a symlink to outdir are both found.
+    """
+    found = set()
+    for p, o in ((os.path.abspath(path), os.path.abspath(outdir)), (os.path.realpath(path), os.path.realpath(outdir))):
+        try:
+            rel = os.path.relpath(p, o)
+        except ValueError:          # another drive (Windows)
+            continue
+        first = rel.split(os.sep)[0]
+        if first != os.pardir:
+            found.add(first)
+    return found
+
+
 def check_bank_outside_outdir(bank, outdir):
     """
     DEC2026: stops when the input bank is the output directory or inside it, before anything is written or deleted.
-    --overwrite empties the output directory, which would delete the bank before it is read.
+    --overwrite empties the output directory, which would delete the bank (or the link to it) before it is read.
     """
-    bank_real, out_real = os.path.realpath(bank), os.path.realpath(outdir)
-    try:
-        inside = os.path.commonpath([bank_real, out_real]) == out_real
-    except ValueError:              # another drive (Windows)
-        inside = False
-    if inside:
+    found = entries_in_outdir(bank, outdir)
+    if found:
         sys.exit('ERROR: the bank {0} is {1} the output directory {2}; --overwrite would delete it. Choose an output '
                  'directory outside the bank (e.g. a sibling folder such as ANALYSIS).'.format(
-                     bank, 'the same folder as' if bank_real == out_real else 'inside', outdir))
+                     bank, 'the same folder as' if os.curdir in found else 'inside', outdir))
 
 
 def prepare_outdir(outdir, overwrite, keep=()):
@@ -129,14 +143,8 @@ def prepare_outdir(outdir, overwrite, keep=()):
     """
     extra = ()
     for path in keep:
-        if not path:
-            continue
-        try:
-            first = os.path.relpath(os.path.realpath(path), os.path.realpath(outdir)).split(os.sep)[0]
-        except ValueError:          # another drive (Windows)
-            first = os.pardir
-        if first not in (os.curdir, os.pardir) and first not in extra:
-            extra += (first,)
+        if path:
+            extra += tuple(sorted(entries_in_outdir(path, outdir) - {os.curdir} - set(extra)))
     if os.path.isdir(outdir):
         content = [f for f in os.listdir(outdir) if f not in KEEP_ON_OVERWRITE + extra + ('.DS_Store',)]
         if content and not overwrite:
@@ -601,7 +609,12 @@ def compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, oc
 
     sc = pd.DataFrame({'structure': used_names, 'source': used_source, 'cluster': clusters})
     if extra is not None:
-        sc[args.color_by] = extra
+        # DEC2026: a --color-by column named like a column of this table (e.g. 'cluster') gets a prefix instead of
+        # replacing it
+        col = args.color_by
+        if col in sc.columns or col in ['PC{0}'.format(k + 1) for k in range(min(10, scores.shape[1]))]:
+            col = 'labels_' + col
+        sc[col] = extra
     for k in range(min(10, scores.shape[1])):
         sc['PC{0}'.format(k + 1)] = np.round(scores[:, k], 4)
     sc.to_csv(os.path.join(args.outdir, 'pca', 'pca_scores.csv'), index=False)
