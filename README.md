@@ -51,10 +51,11 @@ In this tutorial, we show how the reference sequence is selected by our script, 
 
 Following step 3, now that we have consistent chain (entity) naming among all structures in the ensemble, we want to make sure that the numbering is also consistent (that the same residue position has the same number in all structures).
 
-This is also the last step! You have a curated dataset!
+You now have a curated dataset!
 
+### [Step 5. Dataset Summary](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Analysis.SummaryPDBDataset.ipynb).
+This notebook can be run after doing step 1. It creates plots that summarize important information from your dataset such as organism of origin, resolution, year, and method used to solve the structure. The notebook also creates a pandas dataframe so users can create their own personalized plots.
 
-> **Note:** There are more advanced curation steps and analysis that we will cover in future releases.
 
 ### Analysis of the curated dataset
 
@@ -69,8 +70,6 @@ Run `CIFcurator_analysis.py` in the terminal. It runs without asking for input a
 > CIFcurator_analysis.py common ./TIM/resid_bank ./TIM/ANALYSIS --pca superpose
 
 ## Other tools
-
-[Check project mini tutorial](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/CheckProject_CheckCreateDelete.ipynb). This mini tutorial can be run after doing step 1. `Check_project` checks if a directory has been created, if not it creates the directory and an info.txt file with the creation date. 
 
 [Dataset Summary](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Analysis.SummaryPDBDataset.ipynb).
 This notebook can be run after doing step 1. It creates plots that summarize important information from your dataset such as organism of origin, resolution, year, and method used to solve the structure. The notebook also creates a pandas dataframe so users can create their own personalized plots.
