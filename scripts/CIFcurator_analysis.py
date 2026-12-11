@@ -101,6 +101,22 @@ def eps_text(args):
     return '{0} A'.format(args.eps) if args.dbscan_scale == 'angstrom' else '{0} (standardized)'.format(args.eps)
 
 
+def check_bank_outside_outdir(bank, outdir):
+    """
+    DEC2026: stops when the input bank is the output directory or inside it, before anything is written or deleted.
+    --overwrite empties the output directory, which would delete the bank before it is read.
+    """
+    bank_real, out_real = os.path.realpath(bank), os.path.realpath(outdir)
+    try:
+        inside = os.path.commonpath([bank_real, out_real]) == out_real
+    except ValueError:              # another drive (Windows)
+        inside = False
+    if inside:
+        sys.exit('ERROR: the bank {0} is {1} the output directory {2}; --overwrite would delete it. Choose an output '
+                 'directory outside the bank (e.g. a sibling folder such as ANALYSIS).'.format(
+                     bank, 'the same folder as' if bank_real == out_real else 'inside', outdir))
+
+
 def prepare_outdir(outdir, overwrite, keep=()):
     """
     Creates the output directory; refuses to write into one with results unless --overwrite is given.
@@ -154,6 +170,7 @@ def run_header(mode, input_dir):
 #################
 
 def run_summary(args):
+    check_bank_outside_outdir(args.bank_dir, args.outdir)
     prepare_outdir(args.outdir, args.overwrite, keep=(args.cache, args.domains))
     sys.stdout = Tee(os.path.join(args.outdir, 'run.log'))
     name = args.name or os.path.basename(os.path.normpath(os.path.dirname(os.path.abspath(args.bank_dir)))) or 'bank'
@@ -315,6 +332,7 @@ def select_structures_with_chains(args, names, keys, X, chains):
 
 
 def run_common(args):
+    check_bank_outside_outdir(args.resid_bank, args.outdir)
     # DEC2026: input files inside outdir are not deleted by --overwrite (--exclude values that are files)
     prepare_outdir(args.outdir, args.overwrite,
                    keep=[args.labels] + [v for v in (args.exclude or []) if os.path.isfile(v)])

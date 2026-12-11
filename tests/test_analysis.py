@@ -599,6 +599,28 @@ class TestAnalysisScript(TempDirTestCase):
         self.assertIn('no run.log', proc.stderr)
         self.assertTrue(os.path.exists(keep))
 
+    def test_bank_inside_the_output_directory_is_refused(self):
+        # DEC2026: --overwrite empties the output directory, so a bank inside it (or equal to it) would be deleted
+        # before it is read; both modes stop before writing or deleting anything.
+        out = os.path.join(self.tmp, 'out_nested')
+        bank = os.path.join(out, 'resid_bank')
+        write_bank(bank, two_domain_coords(n_struct=12))
+        open(os.path.join(out, 'run.log'), 'w').close()          # as if an earlier run had written here
+        n_files = len(os.listdir(bank))
+        cache = self.write('cache_nested.json', json.dumps({}))
+        for args in (['common', bank, out, '--pca', 'distance', '--overwrite'],
+                     ['common', bank, bank, '--pca', 'distance', '--overwrite'],
+                     ['summary', bank, out, '--offline', '--cache', cache, '--overwrite'],
+                     ['summary', bank, bank + os.sep, '--offline', '--cache', cache, '--overwrite']):
+            proc = self.run_script(args)
+            self.assertNotEqual(proc.returncode, 0, args)
+            self.assertIn('would delete it', proc.stderr, args)
+            self.assertEqual(len(os.listdir(bank)), n_files, args)
+        self.assertEqual(sorted(os.listdir(out)), ['resid_bank', 'run.log'])
+        # a sibling output directory (the usual layout) is fine
+        proc = self.run_script(['common', bank, os.path.join(self.tmp, 'ANALYSIS'), '--pca', 'distance'])
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+
     def test_common_and_summary_accept_other_files(self):
         # DEC2026: a file named neither as a PDB entry nor as an AlphaFold DB model (e.g. a model added by hand) is
         # 'Other': grey in the plots and counted in the reports, instead of a KeyError in the plot by origin.
