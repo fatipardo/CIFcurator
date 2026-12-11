@@ -142,7 +142,9 @@ that is less than 24 hours away.
 - **Also make the dataset summary again**: ticked by itself when the curation's summary could not be made.
   The PCA is coloured by the Domain column of the summary.
 - **Advanced Options**: rigid cutoff (default 2.0 Å; large proteins such as Cas9 need about 0.6 Å, otherwise
-  the search for rigid bodies reaches its limit and the report has none), skip the rigid bodies, DBSCAN eps
+  the search for rigid bodies reaches its limit and the report has none), skip the rigid-core and rigid-body
+  analyses (`--skip-rigid`: PCA and clusters only, and a `superpose` PCA fits on all common positions
+  instead of the rigid core), DBSCAN eps
   (default 1.0 Å) and min-samples (2), number of PCs (3). The other options of the script keep their defaults.
 
 The zip file has what the script writes (`analysis/`: `report.pdf`, CSV tables, `run.log`, the points it

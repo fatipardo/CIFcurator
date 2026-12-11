@@ -224,7 +224,7 @@
       <input type="number" id="rigid_cutoff" name="rigid_cutoff" min="0.1" max="20" step="0.1" placeholder="2.0">
       <p class="hint">A pair of residues is rigid when the standard deviation of its distance over all structures is below this. Default 2.0 Å, for small and medium proteins.
         <b>Large proteins with many structures (e.g. Cas9) need a smaller cutoff, about 0.6 Å</b>: at 2.0 Å the search for rigid bodies reaches its limit and the report has none (the rigid core and the PCA are still made).</p>
-      <label class="check"><input type="checkbox" id="skip_rigid" name="skip_rigid"> Skip the rigid bodies (only the rigid core and the PCA)</label>
+      <label class="check"><input type="checkbox" id="skip_rigid" name="skip_rigid"> Skip the rigid-core and rigid-body analyses (PCA and clusters only; a superpose PCA then fits on all common positions instead of the rigid core)</label>
       <label for="eps">DBSCAN eps (Å)</label>
       <input type="number" id="eps" name="eps" min="0.01" step="any" placeholder="1.0">
       <p class="hint">Neighbourhood radius of the clustering of the structures on the first PCs. Default 1.0 Å. The k-distance plot of the report helps to choose it (near the elbow of the curve).</p>
@@ -527,7 +527,7 @@ function renderJob(job) {
   if (analysis) $('job-curation-link').textContent = job.curation_number;
   let summary = analysis ? 'Submitted ' + fmtTime(job.submitted) + ' · chains ' + job.chains.join(',') + ' · PCA: ' + job.pca +
     ' · structures left out: ' + (job.exclude && job.exclude.length ? job.exclude.length + ' name(s) given' : 'none') +
-    ' · rigid cutoff ' + (job.skip_rigid ? 'none (rigid bodies skipped)' : (job.rigid_cutoff ?? 2.0) + ' Å') +
+    (job.skip_rigid ? ' · rigid core and rigid bodies skipped' : ' · rigid cutoff ' + (job.rigid_cutoff ?? 2.0) + ' Å') +
     (job.eps != null ? ' · DBSCAN eps ' + job.eps + ' Å' : '') + (job.min_samples != null ? ' · min-samples ' + job.min_samples : '') +
     (job.n_pcs != null ? ' · ' + job.n_pcs + ' PCs' : '') + (job.redo_summary ? ' · dataset summary made again' : '') +
     (job.notify ? ' · an email will be sent when it ends' : '') :
