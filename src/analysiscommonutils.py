@@ -236,10 +236,18 @@ def load_bank_points(bank_dir, chains, exclude=(), points_dir=None, verbose=True
 
 
 def _write_points_tsv(path, points):
-    with open(path, 'w') as f:
-        f.write('# kind\tchain\tseq\tins\tx\ty\tz\n')
-        for (kind, ch, num, ins), xyz in sorted(points.items()):
-            f.write('{0}\t{1}\t{2}\t{3}\t{4:.3f}\t{5:.3f}\t{6:.3f}\n'.format(kind, ch, num, ins, *xyz))
+    # DEC2026: written to a temporary file and renamed, so that a run stopped while writing (cancelled, out of
+    # time) never leaves a cut-short cache file that a later run would read as complete
+    tmp = '{0}.{1}.tmp'.format(path, os.getpid())
+    try:
+        with open(tmp, 'w') as f:
+            f.write('# kind\tchain\tseq\tins\tx\ty\tz\n')
+            for (kind, ch, num, ins), xyz in sorted(points.items()):
+                f.write('{0}\t{1}\t{2}\t{3}\t{4:.3f}\t{5:.3f}\t{6:.3f}\n'.format(kind, ch, num, ins, *xyz))
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def _read_points_tsv(path):

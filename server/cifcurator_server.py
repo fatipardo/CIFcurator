@@ -72,7 +72,7 @@ DEFAULT_MAX_EMAILS_PER_DAY = 10
 RERUN_WARNING_SECONDS = 86400  # warn when a rerun would be deleted in less than this
 # What each step a rerun can start from is called in the messages
 # Structural analysis jobs: limits of the options of CIFcurator_analysis.py common shown on the form
-CHAIN_ID_RE = re.compile(r'^[A-Za-z0-9]{1,8}$')
+CHAIN_ID_RE = re.compile(r'^[A-Za-z0-9]+$')  # the chain IDs Step 3 accepts in input_file.txt (clean_input_file)
 MAX_CHAINS = 20
 PCA_TYPES = ('superpose', 'distance')
 ANALYSIS_STEP_KEYS = [k for k, _ in pipeline.ANALYSIS_STEPS]
@@ -519,7 +519,7 @@ class JobStore:
                 listed = ', '.join('{0} ({1} of {2} structures)'.format(c, n, bank['structures']) for c, n in present[:30])
                 return {'error': 'Chain{0} {1} {2} not in this bank (chain IDs are case sensitive: see input_file.txt in '
                                  'the zip file of the curation). Chains in the bank: {3}{4}.'.format(
-                                     's' if len(unknown) > 1 else '', ', '.join(unknown), 'are' if len(unknown) > 1 else 'is',
+                                     's' if len(unknown) > 1 else '', ', '.join(c if len(c) <= 20 else c[:20] + '...' for c in unknown), 'are' if len(unknown) > 1 else 'is',
                                      listed, ' ...' if len(present) > 30 else '')}
         plan = {'curation': curation_id, 'source_analysis': source_analysis, 'expires': curation.get('expires'),
                 'summary_ok': states.get('summary') == 'done', 'keyword': curation['keyword']}
@@ -878,19 +878,27 @@ def clean_exclude(text):
 
 def clean_chains(value):
     """Chain IDs of an analysis (auth_asym_id, case sensitive), separated by commas or spaces."""
-    chains = []
-    for chain in re.split(r'[\s,;]+', (value or '').strip()):
-        if chain and chain not in chains:
-            chains.append(chain)
+    chains, seen = [], set()
+    for match in re.finditer(r'[^\s,;]+', value or ''):  # stops at the first chain over the limit (long inputs)
+        chain = match.group()
+        if chain in seen:
+            continue
+        if len(chains) == MAX_CHAINS:
+            raise InputError('At most {0} chains can be analysed together.'.format(MAX_CHAINS))
+        seen.add(chain)
+        chains.append(chain)
     if not chains:
         raise InputError('Please give the chain to analyse, e.g. A (see input_file.txt in the zip file of the curation).')
     bad = [c for c in chains if not CHAIN_ID_RE.match(c)]
     if bad:
-        raise InputError('Chain IDs contain only letters and digits (at most 8): {0}'.format(
-            ', '.join(repr(c[:20]) for c in bad[:5])))
-    if len(chains) > MAX_CHAINS:
-        raise InputError('At most {0} chains can be analysed together.'.format(MAX_CHAINS))
+        raise InputError('Chain IDs contain only letters and digits: {0}'.format(
+            ', '.join(short_name(c) for c in bad[:5])))
     return chains
+
+
+def short_name(text, size=20):
+    """A name given by the user, cut short for messages."""
+    return repr(text if len(text) <= size else text[:size] + '...')
 
 
 def clean_pca(value):
