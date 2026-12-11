@@ -158,6 +158,16 @@ class TestReadPoints(TempDirTestCase):
         self.assertEqual(sorted(analysiscommonutils.read_points(path, ['A'])),
                          [('nucleic', 'A', 2, '?'), ('protein', 'A', 1, '?')])
 
+    def test_banks_without_entity_poly_skip_calcium_named_ca(self):
+        # DEC2026 (PR #243 review 5): a calcium ion (atom CA, label_seq_id '.') with the auth chain and number of a
+        # protein residue and a higher occupancy does not replace that residue's CA
+        atoms = [('ATOM', a, '.', 'GLY', '1', 'A', 1, '?', i, 0, 0, 0.6) for i, a in enumerate(['N', 'CA', 'C'])]
+        atoms += [('HETATM', 'CA', '.', 'CA', '2', 'A', 1, '?', 50, 50, 50, 1.0, '.')]
+        path = self.write('old_calcium.cif', make_cif('old_calcium', atoms, entity_poly=None))
+        points = analysiscommonutils.read_points(path, ['A'])
+        self.assertEqual(sorted(points), [('protein', 'A', 1, '?')])
+        np.testing.assert_allclose(points[('protein', 'A', 1, '?')], [1, 0, 0])
+
     def test_structure_source(self):
         self.assertEqual(analysiscommonutils.structure_source('AF-P60174-F1+01.cif'), 'AlphaFold')
         self.assertEqual(analysiscommonutils.structure_source('pdb_00001aw1+01'), 'PDB')
@@ -297,6 +307,23 @@ class TestRigidCore(unittest.TestCase):
         self.assertEqual(res['seed_kind'], 'nucleic')
         self.assertTrue(res['was_fitted'].all())
         np.testing.assert_array_equal(res['core'], self.core['core'])
+
+    def test_core_keeps_the_last_usable_core(self):
+        # DEC2026 (PR #243 review 5): 42 rigid positions, each structure missing a different 3 of them (39 left), and
+        # 30 floppy positions present everywhere. Trimming the floppy ones leaves 42 >= 40 positions in total but no
+        # structure with 40 of them; the search stops at the last core that could be used instead of failing.
+        rng = np.random.default_rng(3)
+        ns, nr, nf = 42, 42, 30
+        base = rng.normal(0, 10, (nr + nf, 3))
+        X = np.repeat(base[None], ns, 0) + rng.normal(0, 0.05, (ns, nr + nf, 3))
+        X[:, nr:] += rng.normal(0, 3, (ns, nf, 3))
+        for i in range(ns):
+            X[i, [i % nr, (i + 1) % nr, (i + 2) % nr]] = np.nan
+        with quiet():
+            res = rigidcoreutils.superposition_core(X, ['protein'] * (nr + nf), np.ones(nr + nf, bool))
+        self.assertTrue(res['was_fitted'].all())
+        self.assertTrue(res['stopped_early'])
+        self.assertGreater(int(res['core'][nr:].sum()), 0)       # some floppy positions are still needed
 
     def test_no_structure_fitted_is_an_error(self):
         # DEC2026 (PR #243 review): 12 structures, each missing a different 2 of 41 positions, so every position is
