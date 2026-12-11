@@ -909,7 +909,8 @@ def clean_number(value, what, kind=float, low=None, high=None, low_open=False):
         number = kind(text)
     except ValueError:
         raise InputError('{0} must be {1}.'.format(what, 'a whole number' if kind is int else 'a number'))
-    if number != number or (low is not None and (number <= low if low_open else number < low)) or \
+    if not float('-inf') < number < float('inf') or \
+            (low is not None and (number <= low if low_open else number < low)) or \
             (high is not None and number > high):
         raise InputError('{0} must be {1} {2}{3}.'.format(
             what, 'more than' if low_open else 'at least', low, ' and at most {0}'.format(high) if high is not None else ''))
