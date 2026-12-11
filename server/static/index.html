@@ -458,7 +458,12 @@ $('check-form').addEventListener('submit', ev => {
   if (!$('check-error').textContent) showJob(id);
 });
 
+// DEC2026: a plain click opens the job in this page; Ctrl/Cmd/Shift-click and the middle button are left to the browser,
+// which opens the link's real address (?job=...) in a new tab or window (Copilot review, PR #244)
+function plainClick(ev) { return ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey; }
+
 $('job-curation-link').addEventListener('click', ev => {
+  if (!plainClick(ev)) return;
   ev.preventDefault();
   if (currentData && currentData.curation_number) showJob(currentData.curation_number);
 });
@@ -526,7 +531,10 @@ function renderJob(job) {
   const analysis = job.kind === 'analysis';
   $('job-title').textContent = analysis ? 'Analysis: ' + job.keyword + ', chain ' + job.chains.join(',') : 'Job: ' + job.keyword;
   $('job-curation').hidden = !analysis;
-  if (analysis) $('job-curation-link').textContent = job.curation_number;
+  if (analysis) {  // the real address, not '#': copied or opened in a new tab, the link shows the curation
+    $('job-curation-link').textContent = job.curation_number;
+    $('job-curation-link').href = '?job=' + encodeURIComponent(job.curation_number);
+  }
   let summary = analysis ? 'Submitted ' + fmtTime(job.submitted) + ' · chains ' + job.chains.join(',') + ' · PCA: ' + job.pca +
     ' · structures left out: ' + (job.exclude && job.exclude.length ? job.exclude.length + ' name(s) given' : 'none') +
     (job.skip_rigid ? ' · rigid core and rigid bodies skipped' : ' · rigid cutoff ' + (job.rigid_cutoff ?? 2.0) + ' Å') +
@@ -600,7 +608,7 @@ async function loadJobs() {
   for (const job of data.jobs) {
     const tr = el('tr');
     const open = el('a', {href: '?job=' + encodeURIComponent(job.id)}, job.keyword);  // href: reachable with the keyboard
-    open.addEventListener('click', (event) => { event.preventDefault(); showJob(job.id); });
+    open.addEventListener('click', (event) => { if (!plainClick(event)) return; event.preventDefault(); showJob(job.id); });
     const name = el('td'); name.append(open);
     const state = el('td'); state.append(el('span', {class: 'badge ' + job.state}, job.state));
     const dl = el('td');
