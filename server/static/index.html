@@ -387,8 +387,10 @@ function openAnalysis(job) {
     $('n_pcs').value = job.n_pcs ?? '';
     $('analysis-form').querySelector('details').open =
       [job.rigid_cutoff, job.eps, job.min_samples, job.n_pcs].some(v => v != null) || !!job.skip_rigid;
+    $('redo_summary').checked = !!job.redo_summary;  // a rerun keeps the choice of the analysis it changes
   }
-  analysisDefaultsPending = true;  // "make the summary again" is ticked when the curation's summary was not made
+  // A new analysis: "make the summary again" is ticked when the curation's summary was not made
+  analysisDefaultsPending = !rerun;
   $('analysis-card').hidden = false;
   updateAnalysisPlan();
   $('analysis-card').scrollIntoView({behavior: 'smooth', block: 'start'});

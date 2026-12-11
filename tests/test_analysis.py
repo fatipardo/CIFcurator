@@ -262,6 +262,20 @@ class TestPositionSets(TempDirTestCase):
         self.assertEqual(len(names), 12)
         self.assertTrue(all(n.rsplit('.', 5)[1] == tag and n.endswith('.points.tsv') for n in names), names[:2])
 
+    def test_points_cache_is_never_left_cut_short(self):
+        # DEC2026 (PR #244 review 2): a run stopped while writing a cache file must not leave a partial file that a
+        # later run (a server rerun with --reuse-points, or --cache) would read as complete
+        path = os.path.join(self.tmp, 'x.points.tsv')
+        points = {('P', 'A', i, ''): np.array([1.0, 2.0, 3.0]) for i in range(1, 50)}
+        points[('P', 'A', 99, '')] = np.array(['stop', 2.0, 3.0], dtype=object)  # fails after 49 lines are written
+        with self.assertRaises(ValueError):
+            analysiscommonutils._write_points_tsv(path, points)
+        self.assertEqual(os.listdir(self.tmp), [d for d in os.listdir(self.tmp) if not d.startswith('x.')])
+        del points[('P', 'A', 99, '')]
+        analysiscommonutils._write_points_tsv(path, points)
+        self.assertEqual(len(analysiscommonutils._read_points_tsv(path)), 49)
+        self.assertEqual([d for d in os.listdir(self.tmp) if d.startswith('x.')], ['x.points.tsv'])
+
     def test_points_cache_belongs_to_its_chains(self):
         # DEC2026 (PR #243 review 4): the cache names of different chain lists differ even ignoring case (chains 'AB'
         # and 'Ab' are one file on macOS) and are not confused by '_' (--chains A,B and a chain 'A_B')

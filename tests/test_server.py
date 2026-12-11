@@ -1107,6 +1107,25 @@ class TestAnalysisJobs(ServerTestCase):
         self.assertEqual(job['state'], 'failed')
         self.assertIn('chain X9', job['error'])
 
+    def test_clean_chains(self):
+        # DEC2026 (PR #244 review 2): the chain IDs Step 3 accepts (letters and digits, any length), duplicates
+        # removed, and a long list rejected at the first chain over the limit
+        self.assertEqual(srv.clean_chains(' A, Ab;A  HeavyChainb '), ['A', 'Ab', 'HeavyChainb'])
+        with self.assertRaisesRegex(srv.InputError, 'only letters and digits'):
+            srv.clean_chains('A,B-1')
+        with self.assertRaisesRegex(srv.InputError, "'xxxxxxxxxxxxxxxxxxxx...'"):
+            srv.clean_chains('x' * 1000 + '_')
+        self.assertEqual(len(srv.clean_chains(','.join(['C{0}'.format(i % 20) for i in range(1000)]))), 20)
+        with self.assertRaisesRegex(srv.InputError, 'At most 20 chains'):
+            srv.clean_chains(','.join('C{0}'.format(i) for i in range(21)))
+        start = time.time()
+        with self.assertRaisesRegex(srv.InputError, 'At most 20 chains'):
+            srv.clean_chains(' '.join('C{0}'.format(i) for i in range(2000000)))  # about 18 MB, as a form allows
+        self.assertLess(time.time() - start, 5)
+        curation = self.curation()
+        plan = self.store.analysis_plan(curation['number'], ['HeavyChain' * 10])
+        self.assertIn('Chain HeavyChainHeavyChain... is not in this bank', plan['error'])
+
     def test_only_successful_curations(self):
         failed = self.curation('fail')
         self.assertFalse(self.store.status(failed['id'])['can_analyze'])
