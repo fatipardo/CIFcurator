@@ -53,7 +53,7 @@ Following step 3, now that we have consistent chain (entity) naming among all st
 
 You now have a curated dataset!
 
-### [Step 5. Dataset Summary](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Analysis.SummaryPDBDataset.ipynb).
+### [Step 5. Dataset Summary](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Analysis.SummaryPDBDataset.ipynb)
 This notebook can be run after doing step 1. It creates plots that summarize important information from your dataset such as organism of origin, resolution, year, and method used to solve the structure. The notebook also creates a pandas dataframe so users can create their own personalized plots.
 
 
