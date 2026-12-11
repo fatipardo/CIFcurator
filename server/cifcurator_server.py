@@ -720,6 +720,19 @@ class JobStore:
         with self.lock:
             if job_id in self.cancelled:  # cancelled after the worker took it from the queue
                 return
+            job = self.get(job_id)
+            # DEC2026: a rerun or an analysis is deleted with the job whose files it uses by hard links. If that date
+            # passed while it waited in the queue (the cleaner skips queued jobs), it is not run on the copies of files
+            # that are already deleted elsewhere: its results would be deleted at the next cleaning anyway (Copilot
+            # review, PR #244)
+            limit = job.get('expires_at_most')
+            if limit is not None and limit <= time.time():
+                if job.get('kind') == 'analysis':
+                    reason = 'The curation job that this analysis uses has expired and been deleted'
+                else:
+                    reason = 'The earlier job whose downloads this rerun reuses has expired and been deleted'
+                self.finish(job_id, 'failed', reason + ' while this job waited in the queue, so it was not run.')
+                return
             job = self.update(job_id, state='running', started=time.time())
         if job.get('kind') == 'analysis':
             cmd = self.analysis_command(job_id, job)

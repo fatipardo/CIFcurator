@@ -620,6 +620,18 @@ class TestRerun(ServerTestCase):
         self.assertIsNone(plan['expires'])
         self.assertNotIn('deleted', plan['message'])
 
+    def test_not_run_when_parent_expired_in_queue(self):
+        parent = self.parent()
+        self.store.update(parent['id'], expires=time.time() + 3600)
+        job, _ = self.rerun(parent, threshold=70)
+        self.store.update(job['id'], expires_at_most=time.time() - 1)  # the parent expired while the rerun waited
+        job = self.run_job(job)
+        self.assertEqual(job['state'], 'failed')
+        self.assertIn('whose downloads this rerun reuses has expired', job['error'])
+        self.assertNotIn('started', job)
+        self.assertFalse(os.path.exists(self.store.path(job['id'], 'pipeline.log')))  # the pipeline never started
+        self.assertIn(job['id'], self.store.delete_expired())
+
     def test_rerun_email(self):
         parent = self.parent()
         plan = self.plan(parent, threshold=70)
@@ -1093,6 +1105,18 @@ class TestAnalysisJobs(ServerTestCase):
         self.assertTrue(status['zip_name'].startswith('CIFcurator_analysis_subtilisin_carlsberg_A_Ab_'))
         deleted = self.store.delete_expired(now=job['expires'] + 1)
         self.assertEqual(sorted(deleted), sorted([curation['id'], job['id']]))
+
+    def test_not_run_when_curation_expired_in_queue(self):
+        curation = self.curation()
+        job = self.analyse(curation, run=False)
+        self.store.update(job['id'], expires_at_most=time.time() - 1)  # the curation expired while the analysis waited
+        job = self.run_job(job)
+        self.assertEqual(job['state'], 'failed')
+        self.assertIn('The curation job that this analysis uses has expired', job['error'])
+        self.assertFalse(os.path.exists(self.store.path(job['id'], 'pipeline.log')))
+        # Not expired yet: runs as usual
+        job = self.analyse(curation)
+        self.assertEqual(job['state'], 'done')
 
     def test_chains_checked_against_the_bank(self):
         curation = self.curation()
