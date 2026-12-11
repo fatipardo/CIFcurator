@@ -1,8 +1,9 @@
 """
 Tests of the CIFcurator server (server/cifcurator_server.py) used by several people: job numbers,
 privacy of the jobs, deletion after the retention time, the email at the end of a job, reruns
-of a job from a later step (reusing its downloads), and the limits per job (--max-entries,
---max-csm, --job-timeout-hours).
+of a job from a later step (reusing its downloads), the limits per job (--max-entries,
+--max-csm, --job-timeout-hours), the dataset summary at the end of a curation and the structural
+analysis jobs (pipeline.py _analysis).
 
 The pipeline is replaced by a small fake script, and smtplib.SMTP by a fake that records the
 messages, so these tests are offline and take a few seconds. TestHTTP starts the server on
@@ -33,6 +34,29 @@ ADDRESS = 'someone@example.org'
 FAKE_PIPELINE = textwrap.dedent('''
     import json, os, sys, time, zipfile
     args = sys.argv[1:]
+    if args[0] == '_analysis':
+        # A structural analysis: chain X9 fails; the points it read are left in analysis/points
+        projdir = args[args.index('--projdir') + 1]
+        zip_path = args[args.index('--zip') + 1]
+        os.makedirs(os.path.join(projdir, 'logs'), exist_ok=True)
+        os.makedirs(os.path.join(projdir, 'analysis', 'points'), exist_ok=True)
+        with open(os.path.join(projdir, 'logs', 'args.json'), 'w') as f:
+            json.dump(args, f)
+        with open(os.path.join(projdir, 'analysis', 'points', 'pdb_00001abc+01.aaaa.bbbb.v1.points.tsv'), 'w') as f:
+            f.write('points\\n')
+        failed = 'X9' in args[args.index('--chains') + 1].split(',')
+        steps = [{'key': 'summary', 'title': 'summary', 'state': 'done' if '--redo-summary' in args else 'skipped'},
+                 {'key': 'common', 'title': 'common', 'state': 'failed' if failed else 'done'},
+                 {'key': 'zip', 'title': 'zip', 'state': 'done'}]
+        with open(os.path.join(projdir, 'logs', 'steps.json'), 'w') as f:
+            json.dump({'steps': steps}, f)
+        with zipfile.ZipFile(zip_path, 'w') as z:
+            z.writestr('analysis/report.pdf', 'report')
+        if failed:
+            with open(os.path.join(projdir, 'logs', 'error.txt'), 'w') as f:
+                f.write('only 0 structures contain chain X9')
+            sys.exit(1)
+        sys.exit(0)
     keyword = args[0]
     if keyword == 'slow':
         time.sleep(60)
@@ -52,8 +76,9 @@ FAKE_PIPELINE = textwrap.dedent('''
     os.makedirs(os.path.join(projdir, 'standard_MolID_bank'), exist_ok=True)
     with open(os.path.join(projdir, 'input_file.txt'), 'w') as f:
         f.write('PROTEIN:A\\n')
-    # The record of the steps: 'fail' fails in Step 3, 'fail4' in Step 4 (the earlier steps done or reused)
-    order = ['download', 'exclude', 'molid', 'chainid', 'residueid', 'zip']
+    # The record of the steps: 'fail' fails in Step 3, 'fail4' in Step 4 (the earlier steps done or reused);
+    # 'nosummary' ends with a dataset summary that could not be made (a warning, the job still succeeds)
+    order = ['download', 'exclude', 'molid', 'chainid', 'residueid', 'summary', 'zip']
     failed = {'nodownload': 'download', 'fail': 'molid', 'fail4': 'chainid'}.get(keyword)
     first = order.index(start) if start else 0
     steps, state = [], None
@@ -65,7 +90,7 @@ FAKE_PIPELINE = textwrap.dedent('''
         elif i < first:
             state = 'reused'
         else:
-            state = 'skipped' if key == 'exclude' else 'done'
+            state = 'skipped' if key == 'exclude' else 'warning' if key == 'summary' and keyword == 'nosummary' else 'done'
         steps.append({'key': key, 'title': key, 'state': state, 'finished': 1000.0})
     with open(os.path.join(projdir, 'logs', 'steps.json'), 'w') as f:
         json.dump({'steps': steps}, f)
@@ -73,6 +98,16 @@ FAKE_PIPELINE = textwrap.dedent('''
         with open(os.path.join(projdir, 'logs', 'error.txt'), 'w') as f:
             f.write('Step 3 failed: fake error')
         sys.exit(1)
+    os.makedirs(os.path.join(projdir, 'standard_ResidueID_bank'), exist_ok=True)
+    with open(os.path.join(projdir, 'standard_ResidueID_bank', 'pdb_00001abc+01.cif'), 'w') as f:
+        f.write('data_1ABC\\n')
+    with open(os.path.join(projdir, 'logs', 'bank_chains.json'), 'w') as f:
+        json.dump({'structures': 2, 'chains': {'A': 2, 'Ab': 1}}, f)
+    if keyword != 'nosummary':
+        os.makedirs(os.path.join(projdir, 'summary'), exist_ok=True)
+        name = ''.join(c if c.isalnum() else '_' for c in keyword).strip('_')
+        with open(os.path.join(projdir, 'summary', name + '_domains.csv'), 'w') as f:
+            f.write('FileName,PDBid,Organism,Domain,Source\\npdb_00001abc+01.cif,1abc,X,Eukaryote,PDB\\n')
     with zipfile.ZipFile(zip_path, 'w') as z:
         z.writestr('result.txt', keyword)
 ''')
@@ -666,6 +701,7 @@ class TestPipelineRerun(unittest.TestCase):
         ran = []
         for key in ('download', 'exclude_structures', 'molid', 'chainid', 'residueid'):
             setattr(p, key, lambda key=key: ran.append(key))
+        p.summary = lambda: None  # the dataset summary (TestSummaryStep)
         p.run_all()
         return new, p, ran
 
@@ -885,7 +921,7 @@ class TestRelativePaths(unittest.TestCase):
         with open(os.path.join(p2.logdir, 'chainid.log')) as f:
             self.assertEqual(f.readline(), '$ python -c pass\n')
         p.run = p2.run
-        for key in ('download', 'exclude_structures', 'molid', 'chainid', 'residueid'):
+        for key in ('download', 'exclude_structures', 'molid', 'chainid', 'residueid', 'summary'):
             setattr(p, key, lambda: None)
         p.run_all()
         with open(os.path.join(p.logdir, 'parameters.json')) as f:
@@ -1000,6 +1036,350 @@ class TestLimitsHTTP(TestHTTP):
         self.assertEqual(status, 400)
         self.assertIn('between 1 and 50', err['error'])
         self.assertIn('limits-note', self.get('/')[2].decode())
+
+
+# -- Dataset summary and structural analysis jobs (DEC2026) -------------------------------------
+class TestAnalysisJobs(ServerTestCase):
+    SETTINGS = {'chains': ['A'], 'pca': 'superpose', 'exclude': [], 'rigid_cutoff': None, 'skip_rigid': False,
+                'eps': None, 'min_samples': None, 'n_pcs': None, 'redo_summary': False}
+
+    def curation(self, keyword='subtilisin carlsberg'):
+        return self.run_job(self.submit(keyword))
+
+    def analyse(self, source, run=True, email=None, **settings):
+        plan = self.store.analysis_plan(source['number'], settings.get('chains', ['A']))
+        self.assertNotIn('error', plan, plan.get('error'))
+        job = self.store.create_analysis(plan, dict(self.SETTINGS, **settings), email)
+        return self.run_job(job) if run else job
+
+    def args(self, job):
+        with open(self.store.path(job['id'], 'project', 'logs', 'args.json')) as f:
+            return json.load(f)
+
+    def test_analysis_of_a_curation(self):
+        curation = self.curation()
+        status = self.store.status(curation['id'])
+        self.assertTrue(status['can_analyze'] and status['summary_ok'])
+        plan = self.store.analysis_plan(curation['number'].lower(), ['A'])
+        self.assertEqual((plan['curation'], plan['source_analysis'], plan['summary_ok']), (curation['id'], None, True))
+        self.assertEqual(plan['expires'], self.store.get(curation['id'])['expires'])
+        job = self.analyse(curation, chains=['A', 'Ab'], pca='distance', exclude=['1xyz'], rigid_cutoff=0.6, n_pcs=4)
+        self.assertEqual(job['state'], 'done')
+        self.assertNotEqual(job['id'], curation['id'])
+        args = self.args(job)
+        self.assertEqual(args[0], '_analysis')
+        for option, value in (('--chains', 'A,Ab'), ('--pca', 'distance'), ('--rigid-cutoff', '0.6'), ('--n-pcs', '4'),
+                              ('--name', 'subtilisin_carlsberg')):
+            self.assertEqual(args[args.index(option) + 1], value)
+        for option in ('--eps', '--min-samples', '--skip-rigid', '--redo-summary', '--reuse-points'):
+            self.assertNotIn(option, args)
+        with open(args[args.index('--exclude-file') + 1]) as f:
+            self.assertEqual(f.read(), '1xyz\n')
+        # The bank and the Domain table of the curation, by hard links
+        bank = os.path.join('standard_ResidueID_bank', 'pdb_00001abc+01.cif')
+        self.assertEqual(os.stat(self.store.path(job['id'], bank)).st_ino,
+                         os.stat(self.store.path(curation['id'], 'project', bank)).st_ino)
+        self.assertEqual(args[args.index('--labels') + 1], self.store.path(job['id'], 'inputs', 'domains.csv'))
+        # Deleted with the curation; the curation is not changed
+        self.assertEqual(job['expires'], self.store.get(curation['id'])['expires'])
+        self.assertEqual(self.store.get(curation['id'])['state'], 'done')
+        status = self.store.status(job['id'])
+        self.assertEqual((status['kind'], status['curation_number'], status['can_rerun'], status['can_analyze']),
+                         ('analysis', curation['number'], True, False))
+        for key in ('curation', 'source_analysis', 'expires_at_most', 'parent'):
+            self.assertNotIn(key, status)
+        self.assertEqual([s['key'] for s in status['steps']], ['summary', 'common', 'zip'])
+        self.assertTrue(status['zip_ready'])
+        self.assertTrue(status['zip_name'].startswith('CIFcurator_analysis_subtilisin_carlsberg_A_Ab_'))
+        deleted = self.store.delete_expired(now=job['expires'] + 1)
+        self.assertEqual(sorted(deleted), sorted([curation['id'], job['id']]))
+
+    def test_chains_checked_against_the_bank(self):
+        curation = self.curation()
+        plan = self.store.analysis_plan(curation['number'], ['B', 'a'])
+        self.assertIn('Chains B, a are not in this bank', plan['error'])
+        self.assertIn('A (2 of 2 structures), Ab (1 of 2 structures)', plan['error'])
+        self.assertNotIn('error', self.store.analysis_plan(curation['number'], ['Ab']))
+        # A curation from before the chains were counted: the analysis itself reports an unknown chain
+        os.remove(self.store.path(curation['id'], 'project', 'logs', 'bank_chains.json'))
+        self.assertNotIn('error', self.store.analysis_plan(curation['number'], ['B']))
+        job = self.analyse(curation, chains=['X9'])
+        self.assertEqual(job['state'], 'failed')
+        self.assertIn('chain X9', job['error'])
+
+    def test_only_successful_curations(self):
+        failed = self.curation('fail')
+        self.assertFalse(self.store.status(failed['id'])['can_analyze'])
+        self.assertIn('finished successfully', self.store.analysis_plan(failed['number'], ['A'])['error'])
+        queued = self.submit()
+        self.assertIn('finished successfully', self.store.analysis_plan(queued['number'], ['A'])['error'])
+        self.assertIn('no job with the number', self.store.analysis_plan('K7QF-2M9X-HT4P-WN8D', ['A'])['error'])
+        done = self.curation()
+        self.assertIn('expired', self.store.analysis_plan(done['number'], ['A'], now=done['expires'] + 1)['error'])
+        # A curation is not rerun from an analysis job
+        analysis = self.analyse(done)
+        plan = self.store.rerun_plan(analysis['number'], 'subtilisin carlsberg', 80)
+        self.assertIn('is a structural analysis', plan['error'])
+
+    def test_summary_warning(self):
+        curation = self.curation('nosummary')
+        self.assertEqual(curation['state'], 'done')
+        status = self.store.status(curation['id'])
+        self.assertTrue(status['can_analyze'])
+        self.assertFalse(status['summary_ok'])
+        self.assertFalse(self.store.analysis_plan(curation['number'], ['A'])['summary_ok'])
+        job = self.analyse(curation, redo_summary=True)
+        args = self.args(job)
+        self.assertIn('--redo-summary', args)
+        self.assertNotIn('--labels', args)  # no Domain table from the curation
+
+    def test_change_and_rerun_an_analysis(self):
+        curation = self.curation()
+        first = self.analyse(curation)
+        plan = self.store.analysis_plan(first['number'], ['A'])
+        self.assertEqual((plan['curation'], plan['source_analysis']), (curation['id'], first['id']))
+        self.assertIn('reused', plan['message'])
+        second = self.analyse(first, exclude=['pdb_00008ewg+01'])
+        args = self.args(second)
+        self.assertEqual(args[args.index('--reuse-points') + 1],
+                         self.store.path(first['id'], 'project', 'analysis', 'points'))
+        self.assertEqual(args[args.index('--points-bank') + 1], self.store.path(first['id'], 'standard_ResidueID_bank'))
+        self.assertEqual(self.store.status(second['id'])['curation_number'], curation['number'])
+        self.assertEqual(second['expires'], self.store.get(curation['id'])['expires'])
+        self.assertEqual(self.store.get(first['id'])['state'], 'done')  # the first analysis is kept
+
+    def test_warning_when_close(self):
+        curation = self.curation()
+        plan = self.store.analysis_plan(curation['number'], ['A'], now=curation['expires'] - 3600)
+        self.assertIn('Download them before then', plan['warning'])
+        self.assertNotIn('warning', self.store.analysis_plan(curation['number'], ['A']))
+
+    def test_email(self):
+        curation = self.curation()
+        job = self.analyse(curation, email=ADDRESS, chains=['A', 'Ab'])
+        msg = FakeSMTP.sent[-1]
+        self.assertEqual(msg['Subject'], 'CIFcurator analysis {0} finished: subtilisin carlsberg, chain A,Ab'.format(
+            job['number']))
+        body = msg.get_content()
+        for text in ('Analysis job number: ' + job['number'], 'Curation job number: ' + curation['number'],
+                     '?job=' + job['number'], 'when the curation job they analyse is deleted'):
+            self.assertIn(text, body)
+        self.assertFalse(os.path.exists(self.store.notify_path(job['id'])))
+        # A failed analysis (chain X9 fails in the fake pipeline; the chain check needs the chain count, removed here)
+        os.remove(self.store.path(curation['id'], 'project', 'logs', 'bank_chains.json'))
+        failed = self.analyse(curation, email=ADDRESS, chains=['X9'])
+        self.assertIn('failed', FakeSMTP.sent[-1]['Subject'])
+        self.assertEqual(failed['state'], 'failed')
+
+    def test_clean_settings(self):
+        form = {'chains': 'A, Ab A', 'pca': 'Distance', 'exclude': '1abc\npdb_00002xyz+01', 'rigid_cutoff': '0.6',
+                'skip_rigid': 'on', 'eps': '', 'min_samples': '3', 'n_pcs': '', 'redo_summary': ''}
+        settings = srv.clean_analysis_settings(lambda name: form.get(name, ''))
+        self.assertEqual(settings, {'chains': ['A', 'Ab'], 'pca': 'distance', 'exclude': ['1abc', 'pdb_00002xyz+01'],
+                                    'rigid_cutoff': 0.6, 'skip_rigid': True, 'eps': None, 'min_samples': 3, 'n_pcs': None,
+                                    'redo_summary': False})
+        for field, value, message in (('chains', '', 'give the chain'), ('chains', 'A;rm -rf', 'letters and digits'),
+                                      ('chains', ','.join('C{0}'.format(i) for i in range(21)), 'At most 20'),
+                                      ('pca', 'cartesian', 'superpose or distance'),
+                                      ('rigid_cutoff', '0', 'more than 0'), ('rigid_cutoff', 'nan', 'more than 0'),
+                                      ('rigid_cutoff', 'x', 'a number'), ('n_pcs', '1', 'at least 2'),
+                                      ('min_samples', '2.5', 'whole number'), ('eps', '-1', 'more than 0'),
+                                      ('exclude', 'a/b', 'not names')):
+            bad = dict(form, **{field: value})
+            with self.assertRaises(srv.InputError) as ctx:
+                srv.clean_analysis_settings(lambda name: bad.get(name, ''))
+            self.assertIn(message, str(ctx.exception), (field, value))
+
+
+class TestAnalysisHTTP(ServerTestCase):
+    start, get, post_form = TestHTTP.start, TestHTTP.get, TestHTTP.post_form
+
+    def test_analysis(self):
+        self.start()
+        curation = self.run_job(self.submit())
+        form = {'source': curation['number'], 'chains': 'A', 'pca': 'superpose'}
+        status, plan = self.post_form(dict(form, chains=''), '/api/analysis-plan')
+        self.assertEqual((status, plan['error'], plan['summary_ok']), (200, None, True))
+        self.assertNotIn(curation['id'], json.dumps({k: v for k, v in plan.items() if k != 'message'}))
+        status, plan = self.post_form(dict(form, chains='Z'), '/api/analysis-plan')
+        self.assertIn('not in this bank', plan['error'])
+        status, plan = self.post_form(dict(form, chains='A b!'), '/api/analysis-plan')
+        self.assertIn('letters and digits', plan['error'])
+        self.assertEqual(len(self.store.list()), 1)  # nothing created
+        status, job = self.post_form(dict(form, pca=''), '/api/analyses')
+        self.assertEqual(status, 400)
+        status, job = self.post_form(dict(form, chains='Z'), '/api/analyses')
+        self.assertEqual(status, 400)
+        status, job = self.post_form(dict(form, email='not an address'), '/api/analyses')
+        self.assertEqual(status, 400)
+        status, job = self.post_form(form, '/api/analyses')
+        self.assertEqual((status, job['kind'], job['chains'], job['pca']), (201, 'analysis', ['A'], 'superpose'))
+        self.assertEqual(job['curation_number'], curation['number'])
+        self.assertNotIn('source_analysis', job)
+        self.run_job(job)
+        code, headers, body = self.get('/api/jobs/{0}/log/common'.format(job['number']))
+        self.assertEqual(code, 404)  # the fake pipeline writes no log; the step name is accepted
+        self.assertEqual(json.loads(body)['error'], 'This step has no log yet.')
+        code, headers, body = self.get('/api/jobs/{0}/download'.format(job['number']))
+        self.assertEqual(code, 200)
+        self.assertIn('CIFcurator_analysis_', headers['Content-Disposition'])
+
+    def test_page(self):
+        self.start()
+        page = self.get('/')[2].decode()
+        for text in ('id="analyze"', 'id="analysis-form"', 'name="chains"', 'name="pca" value="superpose"',
+                     'name="pca" value="distance"', 'name="redo_summary"', 'name="rigid_cutoff"', 'name="skip_rigid"',
+                     'name="eps"', 'name="min_samples"', 'name="n_pcs"', '/api/analyses', '/api/analysis-plan',
+                     'One chain at a time is recommended', 'about 0.6 Å', 'common_set_outliers.csv', '.warning {'):
+            self.assertIn(text, page)
+
+
+class TestSummaryStep(unittest.TestCase):
+    """The dataset summary at the end of a curation never fails it; the chains of the bank are counted."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='cifc-summary-test-')
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def pipeline_with_summary_script(self, code):
+        script = os.path.join(self.tmp, 'fake_analysis.py')
+        with open(script, 'w') as f:
+            f.write(code)
+        patcher = mock.patch.object(srv.pipeline, 'ANALYSIS_SCRIPT', script)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        projdir = tempfile.mkdtemp(dir=self.tmp)
+        p = srv.pipeline.Pipeline('Triosephosphate isomerase!', projdir, os.path.join(self.tmp, 'seq.fasta'))
+        for key in ('download', 'exclude_structures', 'molid', 'chainid', 'residueid'):
+            setattr(p, key, lambda: None)
+        p.run_all()
+        return p
+
+    def test_done(self):
+        p = self.pipeline_with_summary_script(textwrap.dedent("""
+            import os, sys
+            out = sys.argv[3]
+            os.makedirs(out, exist_ok=True)
+            open(os.path.join(out, sys.argv[sys.argv.index('--name') + 1] + '_domains.csv'), 'w').close()
+            print(' '.join(sys.argv[1:]))
+        """))
+        self.assertEqual(p.status['summary']['state'], 'done')
+        with open(os.path.join(p.logdir, 'summary.log')) as f:
+            log = f.read()
+        self.assertIn('summary standard_ResidueID_bank summary --name Triosephosphate_isomerase --overwrite', log)
+        self.assertTrue(os.path.isfile(os.path.join(p.projdir, 'summary', 'Triosephosphate_isomerase_domains.csv')))
+
+    def test_failure_is_a_warning(self):
+        p = self.pipeline_with_summary_script('import sys\nsys.exit("no internet")\n')
+        self.assertEqual(p.status['summary']['state'], 'warning')
+        self.assertIn('could not be made', p.status['summary']['summary'])
+        self.assertEqual(p.status['zip']['state'], 'skipped')  # the run went on
+
+    def test_api_errors_are_a_warning(self):
+        p = self.pipeline_with_summary_script(
+            'print("WARNING: the RCSB PDB Data API {0} of 100 entries")\n'.format(srv.pipeline.SUMMARY_API_ERROR))
+        self.assertEqual(p.status['summary']['state'], 'warning')
+        self.assertIn('answered with errors', p.status['summary']['summary'])
+
+    def test_bank_chains(self):
+        bank = os.path.join(self.tmp, 'bank')
+        os.makedirs(bank)
+        header = ('data_X\n#\nloop_\n_atom_site.group_PDB\n_atom_site.id\n_atom_site.label_atom_id\n'
+                  '_atom_site.label_seq_id\n_atom_site.auth_asym_id\n_atom_site.pdbx_PDB_model_num\n')
+        rows = {'a.cif': ['ATOM 1 CA 1 A 1', 'ATOM 2 "C1\'" 1 GCb 1', 'HETATM 3 CA . Z 1', 'ATOM 4 CA 1 Q 2'],
+                'b.cif': ['ATOM 1 CA 1 A 1', "ATOM 2 'O5'' 2 Ab 1"]}
+        for name, lines in rows.items():
+            with open(os.path.join(bank, name), 'w') as f:
+                f.write(header + '\n'.join(lines) + '\n#\n_other.item 1\n')
+        self.assertEqual(srv.pipeline.polymer_chains(os.path.join(bank, 'a.cif')), {'A', 'GCb'})
+        path = os.path.join(self.tmp, 'bank_chains.json')
+        srv.pipeline.write_bank_chains(bank, path)
+        with open(path) as f:
+            self.assertEqual(json.load(f), {'structures': 2, 'chains': {'A': 2, 'Ab': 1, 'GCb': 1}})
+
+
+class TestAnalysisRun(unittest.TestCase):
+    """pipeline.py _analysis: relative paths (no job number in the zip) and the points reused from an earlier analysis."""
+
+    NUMBER = 'K7QF2M9XHT4PWN8D'
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='cifc-analysisrun-test-')
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.job = os.path.join(self.tmp, 'jobs', self.NUMBER)
+        for path in ('standard_ResidueID_bank/a.cif', 'inputs/excluded_structures.txt', 'inputs/domains.csv'):
+            os.makedirs(os.path.dirname(os.path.join(self.job, path)), exist_ok=True)
+            open(os.path.join(self.job, path), 'w').close()
+
+    def make(self, **kw):
+        args = dict(exclude_file=os.path.join(self.job, 'inputs', 'excluded_structures.txt'), rigid_cutoff=0.6,
+                    skip_rigid=True, eps=1.5, min_samples=3, n_pcs=4, labels=os.path.join(self.job, 'inputs', 'domains.csv'))
+        args.update(kw)
+        return srv.pipeline.AnalysisRun(os.path.join(self.job, 'project'), os.path.join(self.job, 'standard_ResidueID_bank'),
+                                        ['A', 'Ab'], 'distance', 'TIM', **args)
+
+    def test_relative_paths(self):
+        run = self.make(redo_summary=True)
+        calls = []
+        run.run = lambda key, cmd, cwd, answers=None, append=False: calls.append((key, cmd, cwd))
+        run.run_all(zip_path=os.path.join(self.job, 'result.zip'))
+        self.assertEqual([c[0] for c in calls], ['summary', 'common'])
+        for key, cmd, cwd in calls:
+            args = cmd[2:]
+            self.assertNotIn(self.NUMBER, ' '.join(args))
+            self.assertFalse([a for a in args if os.path.isabs(a)], cmd)
+            self.assertEqual(os.path.realpath(cwd), os.path.realpath(run.projdir))
+        common = calls[1][1][2:]
+        self.assertEqual(common[:3], ['common', '../standard_ResidueID_bank', 'analysis'])
+        for option, value in (('--pca', 'distance'), ('--chains', 'A,Ab'), ('--exclude', '../inputs/excluded_structures.txt'),
+                              ('--rigid-cutoff', '0.6'), ('--eps', '1.5'), ('--min-samples', '3'), ('--n-pcs', '4'),
+                              ('--labels', '../inputs/domains.csv'), ('--color-by', 'Domain')):
+            self.assertEqual(common[common.index(option) + 1], value)
+        self.assertIn('--skip-rigid', common)
+        self.assertEqual(calls[0][1][2:], ['summary', '../standard_ResidueID_bank', 'summary', '--name', 'TIM', '--overwrite'])
+        with open(os.path.join(run.logdir, 'parameters.json')) as f:
+            text = f.read()
+        self.assertNotIn(self.NUMBER, text)
+        self.assertEqual([run.status[k]['state'] for k in ('summary', 'common', 'zip')], ['done', 'done', 'done'])
+        self.assertTrue(os.path.isfile(os.path.join(self.job, 'result.zip')))
+
+    def test_failed_analysis(self):
+        run = self.make()
+
+        def fail(key, cmd, cwd, answers=None, append=False):
+            raise srv.pipeline.StepFailed('only 0 structures contain chain A')
+        run.run = fail
+        with self.assertRaises(srv.pipeline.StepFailed):
+            run.run_all(zip_path=os.path.join(self.job, 'result.zip'))
+        self.assertEqual([run.status[k]['state'] for k in ('summary', 'common', 'zip')], ['skipped', 'failed', 'done'])
+        with open(os.path.join(run.logdir, 'error.txt')) as f:
+            self.assertIn('chain A', f.read())
+
+    def test_points_reused(self):
+        # The names of the points files are those of analysiscommonutils (test_analysis.py checks points_bank_tag)
+        tag = lambda path: __import__('hashlib').sha256(os.path.realpath(path).encode('utf-8')).hexdigest()[:16]
+        old_bank = os.path.join(self.tmp, 'jobs', 'OLD', 'standard_ResidueID_bank')
+        points = os.path.join(self.tmp, 'jobs', 'OLD', 'project', 'analysis', 'points')
+        os.makedirs(old_bank)
+        os.makedirs(points)
+        names = ['pdb_00001abc+01.{0}.c0ffee.v1.points.tsv'.format(tag(old_bank)),
+                 'my.model.{0}.c0ffee.v1.points.tsv'.format(tag(old_bank)),
+                 'pdb_00002xyz+01.0123456789abcdef.c0ffee.v1.points.tsv',  # of another bank: not reused
+                 'notes.txt']
+        for name in names:
+            with open(os.path.join(points, name), 'w') as f:
+                f.write(name)
+        run = self.make(reuse_points=points, points_bank=old_bank)
+        fake = type(sys)('CIFcurator.analysiscommonutils')
+        fake.points_bank_tag = tag
+        with mock.patch.dict(sys.modules, {'CIFcurator': type(sys)('CIFcurator'), 'CIFcurator.analysiscommonutils': fake}):
+            self.assertEqual(run.link_points(), 2)
+        new = tag(os.path.join(self.job, 'standard_ResidueID_bank'))
+        linked = sorted(os.listdir(os.path.join(run.projdir, 'analysis', 'points')))
+        self.assertEqual(linked, sorted(['pdb_00001abc+01.{0}.c0ffee.v1.points.tsv'.format(new),
+                                         'my.model.{0}.c0ffee.v1.points.tsv'.format(new)]))
+        self.assertEqual(os.stat(os.path.join(run.projdir, 'analysis', 'points', linked[-1])).st_ino,
+                         os.stat(os.path.join(points, names[0])).st_ino)
 
 
 if __name__ == '__main__':

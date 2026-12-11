@@ -155,6 +155,15 @@ def read_points(cif_file, chains):
     return points
 
 
+def points_bank_tag(bank_dir):
+    """
+    DEC2026: the part of the names of the cached points (points_dir of load_bank_points) that comes from the bank:
+    16 hex digits of the SHA-256 of its real path. The CIFcurator server uses it to reuse the points of an earlier
+    analysis of the same structures in another folder.
+    """
+    return hashlib.sha256(os.path.realpath(bank_dir).encode('utf-8')).hexdigest()[:16]
+
+
 def load_bank_points(bank_dir, chains, exclude=(), points_dir=None, verbose=True):
     """
     Reads the points of every CIF file of a bank into one array.
@@ -193,7 +202,7 @@ def load_bank_points(bank_dir, chains, exclude=(), points_dir=None, verbose=True
 
     # DEC2026: the bank path is part of the cache name, so a rerun on another bank with the same file names (same
     # output directory, --overwrite) never reads the points of the previous bank
-    bank_tag = hashlib.sha256(os.path.realpath(bank_dir).encode('utf-8')).hexdigest()[:16]
+    bank_tag = points_bank_tag(bank_dir)
     # DEC2026: the chains are hashed too: '_'.join gave the same name for --chains A,B and a chain 'A_B', and file names
     # differing only in case (chains 'AB' and 'Ab') are the same file on macOS and Windows
     chain_tag = hashlib.sha256('\0'.join(chains).encode('utf-8')).hexdigest()[:16]

@@ -73,7 +73,8 @@ python server/cifcurator_server.py --public-url https://cifcurator.example.org \
 | (after 1) | Leave out structures (`excluded_structures.txt`) | only if you list **structures to leave out**: they are not given to Steps 3-5 but stay in `clean_bank/`. Without a list, every structure is curated |
 | 3 | MolID: cluster the chains with MMseqs2 (`clustering_storage/`), name the chains (`standard_MolID_bank/`) | your **input file** if you upload one, otherwise the one generated from the clusters (`input_file.txt`, menu option 4). All concatenations are accepted |
 | 4 | `CIFcurator_ChainStandardization.py` (`standard_ChainID_bank/`) | your **reference sequences** JSON if you upload one, otherwise the consensus of all the structures (menu option 2 -> 4). Saved as `StandardSequences.json` |
-| 5 | `CIFcurator_ResidueStandardization.py` (`standard_ResidueID_bank/`, `OldResID_NewResID_Map.csv`) | occupancy threshold **80** unless you change it; MUSCLE files in `residue_alignments/` (one per chain; `A_b.fasta` = chain Ab, so chains AB and Ab do not clash on macOS) |
+| 5 | `CIFcurator_ResidueStandardization.py` (`standard_ResidueID_bank/`, `OldResID_NewResID_Map.csv`) | occupancy threshold **80** unless you change it; MUSCLE files in `residue_alignments/` (one per chain; `A_b.fasta` = chain Ab, so chains AB and Ab do not clash on macOS). The polymer chains of the bank are counted in `logs/bank_chains.json` |
+| Summary | `CIFcurator_analysis.py summary` of `standard_ResidueID_bank/` (`summary/`: report, metadata and domains tables) | nothing to choose. It asks the RCSB PDB Data API for the organisms, resolutions and years. If it cannot be made (the API cannot be reached, or answers with errors), the step shows **warning** and the job still succeeds: a structural analysis can make it again |
 
 The zip file has the project directory: every `*_bank/` folder above, `input_file.txt`,
 `clustering_storage/`, `StandardSequences.json`, the track-changes CSV files, and `logs/` (the output of every
@@ -122,11 +123,40 @@ earlier job ended, also for a rerun of a rerun), so downloads are never kept lon
 time, as the PDB changes every week. If that is less than 24 hours away, the form warns you; the page and
 the email show the date. The rerun's page and the API never show the earlier job's number.
 
+## Structural analysis
+
+A curation that finished successfully has an **Analyze this bank** button. The analysis
+(`CIFcurator_analysis.py common`: rigid core, rigid bodies, PCA and clusters) runs as a **new job with its
+own job number** on the final bank (`standard_ResidueID_bank/`, shared by hard links), in the same queue
+and with the same time limit as curations. It is **deleted when the curation is**, and the form warns when
+that is less than 24 hours away.
+
+- **Chains to analyse**: chain IDs as the curation named them (case sensitive; `input_file.txt` gives the
+  chain IDs of every entity). One chain at a time is recommended; chains given together are analysed as
+  one set. They are checked against the bank before the job starts (the message lists the chains present).
+- **Type of PCA**: `superpose` (coordinates after superposition on the rigid core, for proteins that move
+  as one piece, e.g. TIM) or `distance` (distances between residues, for proteins with rigid parts that
+  move relative to each other, e.g. Cas9).
+- **Structures to leave out**: the report and `common_set_outliers.csv` name the structures whose removal
+  would grow the common set of positions; leave them out with **Change and rerun** on the analysis.
+- **Also make the dataset summary again**: ticked by itself when the curation's summary could not be made.
+  The PCA is coloured by the Domain column of the summary.
+- **Advanced Options**: rigid cutoff (default 2.0 Å; large proteins such as Cas9 need about 0.6 Å, otherwise
+  the search for rigid bodies reaches its limit and the report has none), skip the rigid bodies, DBSCAN eps
+  (default 1.0 Å) and min-samples (2), number of PCs (3). The other options of the script keep their defaults.
+
+The zip file has what the script writes (`analysis/`: `report.pdf`, CSV tables, `run.log`, the points it
+read in `points/`; `summary/` if it was made again) and `logs/`. **Change and rerun** on an analysis opens
+the form with its settings; the rerun is another new job, and it reuses the points read by the earlier
+analysis (hard links), so the CIF files are not read again. The page of an analysis links to the curation
+it analyses, and its email gives both job numbers.
+
 Jobs run one at a time, in the order they were submitted. Everything is kept in `server/server_data/`
 (`--data-dir` to change it):
 
 - `jobs/<job number>/`: `job.json`, the uploaded files (`inputs/`), the project (`project/`), the zip file.
-  Deleted 7 days after the job ends (`--retention-days`).
+  Deleted 7 days after the job ends (`--retention-days`). An analysis job also has the bank it analyses
+  (`standard_ResidueID_bank/`, hard links of the curation's), outside `project/`, so it is not in its zip file.
 - `notify/<job number>`: the email address of a job, until its email is sent; `email_counts.json`:
   emails sent today, per address (hashed).
 - `pdb_seqres.fasta`: the sequences of every PDB entry (about 400 MB). The first job downloads it, which
@@ -144,6 +174,8 @@ python server/pipeline.py "subtilisin carlsberg" --projdir ./SUBT2 \
     --input-file SUBT/input_file.txt --reference-json SUBT/standard_ChainID_bank/StandardSequences.json --threshold 70
 python server/pipeline.py "subtilisin carlsberg" --projdir ./SUBT4 --exclude-file leave_out.txt
 python server/pipeline.py "subtilisin carlsberg" --projdir ./SUBT5 --reuse-from ./SUBT --start-step residueid --threshold 60
+python server/pipeline.py _analysis ./SUBT/standard_ResidueID_bank --projdir ./SUBT_A --chains A --pca superpose \
+    --name SUBT --labels SUBT/summary/subtilisin_carlsberg_domains.csv --zip SUBT_A.zip
 python server/pipeline.py -h
 ```
 
@@ -154,11 +186,13 @@ python server/pipeline.py -h
 | `POST /api/jobs` (form: `keyword`, `threshold`, optional `csm=on` and `max_models`, optional `exclude` (names), optional `email`, optional files `input_file`, `reference_json`, `exclude_file`; for a rerun, `parent` (job number), optional `start_step` (exclude, molid, chainid, residueid), `keep_input_file=on`, `keep_reference_json=on`) | the new job (JSON, `number` = job number), or `{"error": ...}` with status 400 |
 | `GET /api/config` | `show_recent_jobs`, `retention_days` |
 | `GET /api/jobs` | the 20 latest jobs, only with `--show-recent-jobs` (404 otherwise) |
-| `GET /api/jobs/<id>` | the job: `state` (queued, running, done, failed, cancelled), `steps`, `expires` (deletion time), `rerun` (start step, download time) and `can_rerun`. `<id>` = job number, any case, dashes optional |
-| `GET /api/jobs/<id>/log/<step>` | log of a step (download, exclude, molid, chainid, residueid) |
+| `GET /api/jobs/<id>` | the job: `kind` (curation or analysis), `state` (queued, running, done, failed, cancelled), `steps`, `expires` (deletion time), `rerun` (start step, download time), `can_rerun`, `can_analyze` and `summary_ok`; for an analysis, its settings and `curation_number`. `<id>` = job number, any case, dashes optional |
+| `GET /api/jobs/<id>/log/<step>` | log of a step (download, exclude, molid, chainid, residueid, summary; common for an analysis) |
 | `GET /api/jobs/<id>/download` | the zip file |
 | `GET /api/jobs/<id>/file/<name>` | `input_file.txt`, `StandardSequences.json` (written by the job, else the one uploaded) or `excluded_structures.txt` of the job, to edit for a rerun (`files` in the job lists those it has) |
 | `POST /api/rerun-plan` (the form of `POST /api/jobs` with `parent`) | what the rerun would do, nothing is created: `start_step`, `allowed_steps`, `message`, `warning`, `expires`, or `error` |
+| `POST /api/analyses` (form: `source` = job number of a curation, or of an analysis to change and rerun; `chains`, `pca` (superpose or distance), optional `exclude`, `redo_summary=on`, `rigid_cutoff`, `skip_rigid=on`, `eps`, `min_samples`, `n_pcs`, `email`) | the new analysis job, or `{"error": ...}` with status 400 |
+| `POST /api/analysis-plan` (the same form) | what the analysis would analyse, nothing is created: `message`, `warning`, `summary_ok`, or `error` (e.g. a chain not in the bank) |
 | `POST /api/jobs/<id>/cancel` | cancels a queued or running job |
 
 ```bash

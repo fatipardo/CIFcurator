@@ -28,6 +28,12 @@ input file, the Step 4 reference sequences or the Step 5 threshold), or from an 
 in Advanced Options. It shares the downloaded structures of the earlier job by hard links, and it is
 deleted when the earlier job is, so that the downloads are never kept longer than retention-days.
 
+A curation that succeeded can be analysed ("Analyze this bank"): the structural analysis of the chains
+given (CIFcurator_analysis.py common: rigid core, rigid bodies and PCA, superpose or distance) runs
+as an analysis job, with its own job number, deleted when the curation is. Every curation ends with
+the dataset summary (CIFcurator_analysis.py summary); an analysis can make it again. An analysis can
+be changed and run again (e.g. leaving out the structures its report names), reusing the points it read.
+
 Jobs run one at a time, in the order they were submitted. Everything is kept in
 server/server_data/ (or --data-dir): jobs/<job number>/ for every job, and pdb_seqres.fasta, the PDB
 sequence file (about 400 MB) shared by all of them. It is downloaded by the first job, and again by
@@ -65,6 +71,12 @@ EMAIL_RE = re.compile(r'^[A-Za-z0-9.!#$%&\'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A
 DEFAULT_MAX_EMAILS_PER_DAY = 10
 RERUN_WARNING_SECONDS = 86400  # warn when a rerun would be deleted in less than this
 # What each step a rerun can start from is called in the messages
+# Structural analysis jobs: limits of the options of CIFcurator_analysis.py common shown on the form
+CHAIN_ID_RE = re.compile(r'^[A-Za-z0-9]{1,8}$')
+MAX_CHAINS = 20
+PCA_TYPES = ('superpose', 'distance')
+ANALYSIS_STEP_KEYS = [k for k, _ in pipeline.ANALYSIS_STEPS]
+LOG_KEYS = set(dict(pipeline.STEPS)) | set(ANALYSIS_STEP_KEYS)
 STEP_NAMES = {'exclude': 'the step that leaves structures out (then Steps 3-5)', 'molid': 'Step 3',
               'chainid': 'Step 4', 'residueid': 'Step 5'}
 RERUN_INDEX = {key: i for i, key in enumerate(pipeline.RERUN_STEPS)}
@@ -188,16 +200,36 @@ def job_email(job, public_url, retention_days):
         keyword = keyword[:57] + '...'
     number = format_job_id(job['id'])
     done = job['state'] == 'done'
-    subject = 'CIFcurator job {0} {1}: {2}'.format(number, 'finished' if done else 'failed', keyword)
-    lines = ['Your CIFcurator job has finished.' if done else
-             'Your CIFcurator job failed. The page of the job shows which step failed and its log.',
-             '',
-             'Keyword: ' + keyword,
-             'Job number: ' + number,
-             '',
-             ('Results: ' if done else 'Details: ') + '{0}/?job={1}'.format(public_url.rstrip('/'), number),
-             '']
-    if job.get('expires') and job.get('rerun'):
+    analysis = job.get('kind') == 'analysis'
+    link = ('Results: ' if done else 'Details: ') + '{0}/?job={1}'.format(public_url.rstrip('/'), number)
+    if analysis:
+        chains = ','.join(job['chains'])  # letters and digits only (clean_chains)
+        subject = 'CIFcurator analysis {0} {1}: {2}, chain {3}'.format(number, 'finished' if done else 'failed',
+                                                                       keyword, chains)
+        lines = ['Your CIFcurator structural analysis has finished.' if done else
+                 'Your CIFcurator structural analysis failed. The page of the job shows which step failed and its log.',
+                 '',
+                 'Keyword: ' + keyword,
+                 'Chains: ' + chains,
+                 'Analysis job number: ' + number,
+                 'Curation job number: ' + job['curation_number'],
+                 '',
+                 link,
+                 '']
+    else:
+        subject = 'CIFcurator job {0} {1}: {2}'.format(number, 'finished' if done else 'failed', keyword)
+        lines = ['Your CIFcurator job has finished.' if done else
+                 'Your CIFcurator job failed. The page of the job shows which step failed and its log.',
+                 '',
+                 'Keyword: ' + keyword,
+                 'Job number: ' + number,
+                 '',
+                 link,
+                 '']
+    if job.get('expires') and analysis:
+        lines.append('The results are kept until {0}, when the curation job they analyse is deleted; then they are '
+                     'deleted. Anyone with the job number can view them, so keep it private.'.format(fmt_utc(job['expires'])))
+    elif job.get('expires') and job.get('rerun'):
         lines.append('The results are kept until {0}, when the earlier job whose downloads this rerun reuses is deleted; '
                      'then they are deleted. Anyone with the job number can view them, so keep it private.'.format(
                          fmt_utc(job['expires'])))
@@ -315,6 +347,9 @@ class JobStore:
             return {'error': 'There is no job with the number {0} to start from.{1}'.format(
                 str(parent).strip()[:40], ' Jobs are deleted {0} days after they end.'.format(self.retention_days)
                 if self.retention_days else '')}
+        if job.get('kind') == 'analysis':
+            return {'error': 'Job {0} is a structural analysis, not a curation: open it and use "Change and rerun" there '
+                             'to change the analysis.'.format(format_job_id(parent_id))}
         if job['state'] in ('queued', 'running'):
             return {'error': 'The earlier job has not ended yet. Wait until it ends to change and rerun it.'}
         states = pipeline.step_states(self.path(parent_id, 'project'))
@@ -429,6 +464,146 @@ class JobStore:
             json.dump(job, f, indent=2)
         self.queue.put(job_id)
         return job
+
+    # -- structural analysis jobs -----------------------------------------------------------
+    def bank_chains(self, curation_id):
+        """{'structures': n, 'chains': {chain ID: n}} of the final bank of a curation, or None (a curation from before
+        the server counted them)."""
+        try:
+            with open(self.path(curation_id, 'project', 'logs', 'bank_chains.json')) as f:
+                data = json.load(f)
+            return data if isinstance(data.get('chains'), dict) else None
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def analysis_plan(self, source, chains, now=None):
+        """
+        What an analysis started from the job source (a job number as typed: a curation, or an analysis to change and
+        run again) would analyse. Returns a dict with 'error' when it cannot run; otherwise: curation (its job number),
+        source_analysis (the analysis it changes, or None), expires (deleted with the curation), message, warning (if
+        that is soon), summary_ok (the curation's dataset summary was made without problems: if not, the form offers to
+        make it again).
+        """
+        now = now or time.time()
+        try:
+            source_id = normalize_job_id(source)
+            job = self.get(source_id)
+        except KeyError:
+            return {'error': 'There is no job with the number {0}.{1}'.format(
+                str(source).strip()[:40], ' Jobs are deleted {0} days after they end.'.format(self.retention_days)
+                if self.retention_days else '')}
+        source_analysis = None
+        if job.get('kind') == 'analysis':
+            source_analysis = source_id
+            try:
+                curation_id = job['curation']
+                curation = self.get(curation_id)
+            except KeyError:
+                return {'error': 'The curation job that this analysis analysed has been deleted.'}
+        else:
+            curation_id, curation = source_id, job
+        if curation['state'] != 'done':
+            return {'error': 'Only a curation that finished successfully can be analysed (this one is {0}).'.format(
+                curation['state'])}
+        states = pipeline.step_states(self.path(curation_id, 'project'))
+        if states.get('residueid') not in ('done', 'reused') or not os.path.isdir(
+                self.path(curation_id, 'project', 'standard_ResidueID_bank')):
+            return {'error': 'This curation has no residue-standardized bank (Step 5) to analyse.'}
+        if curation.get('expires') and curation['expires'] <= now:
+            return {'error': 'The curation job has expired and is being deleted.'}
+        bank = self.bank_chains(curation_id)
+        if bank and chains:
+            unknown = [c for c in chains if c not in bank['chains']]
+            if unknown:
+                present = sorted(bank['chains'].items(), key=lambda kv: (-kv[1], kv[0]))
+                listed = ', '.join('{0} ({1} of {2} structures)'.format(c, n, bank['structures']) for c, n in present[:30])
+                return {'error': 'Chain{0} {1} {2} not in this bank (chain IDs are case sensitive: see input_file.txt in '
+                                 'the zip file of the curation). Chains in the bank: {3}{4}.'.format(
+                                     's' if len(unknown) > 1 else '', ', '.join(unknown), 'are' if len(unknown) > 1 else 'is',
+                                     listed, ' ...' if len(present) > 30 else '')}
+        plan = {'curation': curation_id, 'source_analysis': source_analysis, 'expires': curation.get('expires'),
+                'summary_ok': states.get('summary') == 'done', 'keyword': curation['keyword']}
+        plan['message'] = ('This analyses the structures curated by job {0} ({1!r}).'.format(
+            format_job_id(curation_id), curation['keyword']))
+        if source_analysis:
+            plan['message'] += ' The points read by the earlier analysis are reused.'
+        if curation.get('expires'):
+            plan['message'] += ' Like the curation, its results will be deleted on {0}.'.format(fmt_utc(curation['expires']))
+            if curation['expires'] - now < RERUN_WARNING_SECONDS:
+                plan['warning'] = ("This job's results will be deleted on {0}. Download them before then.".format(
+                    fmt_utc(curation['expires'])))
+        return plan
+
+    def create_analysis(self, plan, settings, email=None):
+        """A new analysis job from analysis_plan (without 'error') and the cleaned settings of the form."""
+        while True:
+            job_id = new_job_id()
+            try:
+                os.makedirs(self.path(job_id))
+                break
+            except FileExistsError:
+                continue
+        os.makedirs(self.path(job_id, 'inputs'))
+        curation_id = plan['curation']
+        name = slug(plan['keyword'])
+        # Hard links of the final bank of the curation (and of its Domain table, to colour the PCA). Under the lock, so
+        # that the cleaner cannot delete the curation meanwhile.
+        with self.lock:
+            bank = self.path(curation_id, 'project', 'standard_ResidueID_bank')
+            if not os.path.isdir(bank):
+                shutil.rmtree(self.path(job_id), ignore_errors=True)
+                raise InputError('The curation job has just been deleted.')
+            pipeline.link_tree(bank, self.path(job_id, 'standard_ResidueID_bank'))
+            domains = self.path(curation_id, 'project', 'summary', name + '_domains.csv')
+            has_domains = os.path.isfile(domains)
+            if has_domains:
+                pipeline.link_tree(domains, self.path(job_id, 'inputs', 'domains.csv'))
+        submitted = time.time()
+        job = {'id': job_id, 'number': format_job_id(job_id), 'kind': 'analysis', 'keyword': plan['keyword'],
+               'state': 'queued', 'submitted': submitted, 'notify': bool(email),
+               'curation': curation_id, 'curation_number': format_job_id(curation_id),
+               'source_analysis': plan.get('source_analysis'), 'domains': has_domains,
+               'expires': plan['expires'], 'expires_at_most': plan['expires'],
+               'zip_name': 'CIFcurator_analysis_{0}_{1}_{2}.zip'.format(
+                   name, '_'.join(settings['chains'])[:40], time.strftime('%Y%m%d-%H%M%S', time.gmtime(submitted)))}
+        job.update(settings)
+        if settings.get('exclude'):
+            with open(self.path(job_id, 'inputs', 'excluded_structures.txt'), 'w') as f:
+                f.write('\n'.join(settings['exclude']) + '\n')
+        if email:
+            fd = os.open(self.notify_path(job_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'w') as f:
+                f.write(email)
+        with open(self.path(job_id, 'job.json'), 'w') as f:
+            json.dump(job, f, indent=2)
+        self.queue.put(job_id)
+        return job
+
+    def analysis_command(self, job_id, job):
+        """The pipeline.py _analysis command of an analysis job."""
+        cmd = [sys.executable, PIPELINE_SCRIPT, '_analysis', self.path(job_id, 'standard_ResidueID_bank'),
+               '--projdir', self.path(job_id, 'project'), '--chains', ','.join(job['chains']), '--pca', job['pca'],
+               '--name', slug(job['keyword']), '--zip', self.path(job_id, job['zip_name'])]
+        if job.get('exclude'):
+            cmd += ['--exclude-file', self.path(job_id, 'inputs', 'excluded_structures.txt')]
+        if job.get('domains'):
+            cmd += ['--labels', self.path(job_id, 'inputs', 'domains.csv')]
+        for key in ('rigid_cutoff', 'eps', 'min_samples', 'n_pcs'):
+            if job.get(key) is not None:
+                cmd += ['--' + key.replace('_', '-'), str(job[key])]
+        if job.get('skip_rigid'):
+            cmd.append('--skip-rigid')
+        if job.get('redo_summary'):
+            cmd.append('--redo-summary')
+        source = job.get('source_analysis')
+        if source:
+            try:
+                points = self.path(source, 'project', 'analysis', 'points')
+                if os.path.isdir(points):
+                    cmd += ['--reuse-points', points, '--points-bank', self.path(source, 'standard_ResidueID_bank')]
+            except KeyError:
+                pass
+        return cmd
 
     def cancel(self, job_id):
         job_id = normalize_job_id(job_id)
@@ -546,6 +721,14 @@ class JobStore:
             if job_id in self.cancelled:  # cancelled after the worker took it from the queue
                 return
             job = self.update(job_id, state='running', started=time.time())
+        if job.get('kind') == 'analysis':
+            cmd = self.analysis_command(job_id, job)
+        else:
+            cmd = self.curation_command(job_id, job)
+        self.run_command(job_id, cmd)
+
+    def curation_command(self, job_id, job):
+        """The pipeline.py command of a curation job."""
         cmd = [sys.executable, PIPELINE_SCRIPT, job['keyword'],
                '--projdir', self.path(job_id, 'project'), '--seqfile', self.seqfile,
                '--threshold', str(job['threshold']), '--zip', self.path(job_id, job['zip_name'])]
@@ -563,6 +746,9 @@ class JobStore:
             cmd += ['--start-step', job['rerun']['start_step']]
         if self.max_entries:
             cmd += ['--max-entries', str(self.max_entries)]
+        return cmd
+
+    def run_command(self, job_id, cmd):
         timed_out = False
         with open(self.path(job_id, 'pipeline.log'), 'w') as out:
             proc = subprocess.Popen(cmd, cwd=self.path(job_id), stdout=out, stderr=subprocess.STDOUT,
@@ -591,7 +777,8 @@ class JobStore:
         if timed_out:
             hours = self.job_timeout / 3600
             self.finish(job_id, 'failed', 'The job was stopped after {0:g} hours, the longest a job may run on this '
-                        'server. Please use a more specific keyword, or leave some structures out.'.format(hours))
+                        'server. Please use a more specific keyword, or leave some structures out (for a structural '
+                        'analysis: analyse one chain, or use a smaller rigid cutoff or skip the rigid bodies).'.format(hours))
             return
         if proc.returncode == 0:
             self.finish(job_id, 'done')
@@ -604,27 +791,38 @@ class JobStore:
         """What the web page shows: the job and its steps."""
         job_id = normalize_job_id(job_id)
         job = self.get(job_id)
-        # The number of the earlier job of a rerun is never shown: this job's number may be shared
-        for key in ('parent', 'expires_at_most'):
+        analysis = job.get('kind') == 'analysis'
+        job['kind'] = 'analysis' if analysis else 'curation'
+        # The number of the earlier job of a rerun is never shown: this job's number may be shared. (An analysis shows
+        # the number of the curation it analyses, curation_number, as its page links to it.)
+        for key in ('parent', 'expires_at_most', 'curation', 'source_analysis'):
             job.pop(key, None)
         try:
             with open(self.path(job_id, 'project', 'logs', 'steps.json')) as f:
                 steps = json.load(f)['steps']
         except (OSError, ValueError):
-            steps = [{'key': k, 'title': t, 'state': 'pending'} for k, t in pipeline.STEPS]
+            steps = [{'key': k, 'title': t, 'state': 'pending'}
+                     for k, t in (pipeline.ANALYSIS_STEPS if analysis else pipeline.STEPS)]
         job['steps'] = steps
         job['queue_position'] = self.queue_position(job_id) if job['state'] == 'queued' else None
         job['zip_ready'] = os.path.isfile(self.path(job_id, job['zip_name']))
         job['seqfile_stale'] = pipeline.seqfile_is_stale(self.seqfile)
-        job['files'] = [name for name in EDITABLE_FILES if self.editable_file(job_id, name)]
-        job['can_rerun'] = (job['state'] not in ('queued', 'running') and
-                            {s['key']: s['state'] for s in steps}.get('download') in ('done', 'reused') and
-                            not (job.get('expires') and job['expires'] <= time.time()))
+        states = {s['key']: s['state'] for s in steps}
+        expired = bool(job.get('expires') and job['expires'] <= time.time())
+        ended = job['state'] not in ('queued', 'running')
+        if analysis:
+            job['files'] = []
+            job['can_rerun'] = ended and not expired and os.path.isdir(self.path(job_id, 'standard_ResidueID_bank'))
+            job['can_analyze'] = False
+        else:
+            job['files'] = [name for name in EDITABLE_FILES if self.editable_file(job_id, name)]
+            job['can_rerun'] = ended and states.get('download') in ('done', 'reused') and not expired
+            job['can_analyze'] = job['state'] == 'done' and states.get('residueid') in ('done', 'reused') and not expired
+            job['summary_ok'] = states.get('summary') == 'done'
         return job
 
 
-def slug(text):
-    return re.sub(r'[^A-Za-z0-9]+', '_', text).strip('_')[:40] or 'job'
+slug = pipeline.slug
 
 
 # -- Validation of the form -------------------------------------------------------------------
@@ -676,6 +874,59 @@ def clean_exclude(text):
     if len(names) > MAX_EXCLUDED:
         raise InputError('At most {0} structures can be left out.'.format(MAX_EXCLUDED))
     return names
+
+
+def clean_chains(value):
+    """Chain IDs of an analysis (auth_asym_id, case sensitive), separated by commas or spaces."""
+    chains = []
+    for chain in re.split(r'[\s,;]+', (value or '').strip()):
+        if chain and chain not in chains:
+            chains.append(chain)
+    if not chains:
+        raise InputError('Please give the chain to analyse, e.g. A (see input_file.txt in the zip file of the curation).')
+    bad = [c for c in chains if not CHAIN_ID_RE.match(c)]
+    if bad:
+        raise InputError('Chain IDs contain only letters and digits (at most 8): {0}'.format(
+            ', '.join(repr(c[:20]) for c in bad[:5])))
+    if len(chains) > MAX_CHAINS:
+        raise InputError('At most {0} chains can be analysed together.'.format(MAX_CHAINS))
+    return chains
+
+
+def clean_pca(value):
+    pca = (value or '').strip().lower()
+    if pca not in PCA_TYPES:
+        raise InputError('Please choose the type of PCA: superpose or distance.')
+    return pca
+
+
+def clean_number(value, what, kind=float, low=None, high=None, low_open=False):
+    """An optional number of the analysis form: None if blank."""
+    text = str(value or '').strip()
+    if not text:
+        return None
+    try:
+        number = kind(text)
+    except ValueError:
+        raise InputError('{0} must be {1}.'.format(what, 'a whole number' if kind is int else 'a number'))
+    if number != number or (low is not None and (number <= low if low_open else number < low)) or \
+            (high is not None and number > high):
+        raise InputError('{0} must be {1} {2}{3}.'.format(
+            what, 'more than' if low_open else 'at least', low, ' and at most {0}'.format(high) if high is not None else ''))
+    return number
+
+
+def clean_analysis_settings(text):
+    """The settings of the analysis form (text: field name -> text), as CIFcurator_analysis.py common takes them."""
+    return {'chains': clean_chains(text('chains')),
+            'pca': clean_pca(text('pca')),
+            'exclude': clean_exclude(text('exclude')),
+            'rigid_cutoff': clean_number(text('rigid_cutoff'), 'The rigid cutoff', float, 0, 20, low_open=True),
+            'skip_rigid': text('skip_rigid').strip().lower() in ('on', 'true', '1', 'yes'),
+            'eps': clean_number(text('eps'), 'DBSCAN eps', float, 0, None, low_open=True),
+            'min_samples': clean_number(text('min_samples'), 'DBSCAN min-samples', int, 1, 1000),
+            'n_pcs': clean_number(text('n_pcs'), 'The number of PCs', int, 2, 10),
+            'redo_summary': text('redo_summary').strip().lower() in ('on', 'true', '1', 'yes')}
 
 
 def clean_email(value):
@@ -817,7 +1068,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_file(path, 'application/octet-stream', parts[4])
             if len(parts) == 5 and parts[:2] == ['api', 'jobs'] and parts[3] == 'log':
                 key = parts[4]
-                if key not in dict(pipeline.STEPS):
+                if key not in LOG_KEYS:
                     raise KeyError(key)
                 path = self.store.path(parts[2], 'project', 'logs', key + '.log')
                 if not os.path.isfile(path):
@@ -834,6 +1085,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.submit()
             if parts == ['api', 'rerun-plan']:
                 return self.submit(dry_run=True)
+            if parts == ['api', 'analyses']:
+                return self.submit_analysis()
+            if parts == ['api', 'analysis-plan']:
+                return self.submit_analysis(dry_run=True)
             if len(parts) == 4 and parts[:2] == ['api', 'jobs'] and parts[3] == 'cancel':
                 self.store.cancel(parts[2])
                 return self.send_json(self.store.status(parts[2]))
@@ -843,8 +1098,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error_json(HTTPStatus.BAD_REQUEST, str(err))
         self.send_error_json(HTTPStatus.NOT_FOUND, 'Not found.')
 
-    def submit(self, dry_run=False):
-        """A new job from the form; with dry_run, only the rerun plan (nothing is created)."""
+    def read_form(self):
+        """{field name: (filename or None, bytes)} of the posted form."""
         try:
             length = int(self.headers.get('Content-Length') or 0)
         except ValueError:
@@ -853,7 +1108,32 @@ class Handler(BaseHTTPRequestHandler):
             raise InputError('Content-Length must be a non-negative integer.')
         if length > MAX_UPLOAD_BYTES:
             raise InputError('The uploaded files are too large (at most {0} MB).'.format(MAX_UPLOAD_BYTES // 2**20))
-        fields = parse_multipart(self.headers.get('Content-Type', ''), self.rfile.read(length))
+        return parse_multipart(self.headers.get('Content-Type', ''), self.rfile.read(length))
+
+    def submit_analysis(self, dry_run=False):
+        """A new structural analysis job from the analysis form; with dry_run, only its plan (nothing is created)."""
+        fields = self.read_form()
+        text = lambda name: fields.get(name, (None, b''))[1].decode('utf-8', 'replace')
+        source = text('source').strip()
+        if dry_run:
+            # As the form is filled in: the chains are checked once some are typed
+            try:
+                chains = clean_chains(text('chains')) if text('chains').strip() else []
+            except InputError as err:
+                return self.send_json({'error': str(err)})
+            plan = self.store.analysis_plan(source, chains)
+            return self.send_json({k: plan.get(k) for k in ('error', 'message', 'warning', 'summary_ok', 'keyword')})
+        settings = clean_analysis_settings(text)
+        email = clean_email(text('email'))
+        plan = self.store.analysis_plan(source, settings['chains'])
+        if plan.get('error'):
+            raise InputError(plan['error'])
+        job = self.store.create_analysis(plan, settings, email)
+        self.send_json(self.store.status(job['id']), HTTPStatus.CREATED)
+
+    def submit(self, dry_run=False):
+        """A new job from the form; with dry_run, only the rerun plan (nothing is created)."""
+        fields = self.read_form()
         text = lambda name: fields.get(name, (None, b''))[1].decode('utf-8', 'replace')
         keyword = clean_keyword(text('keyword'))
         threshold = clean_threshold(text('threshold'))

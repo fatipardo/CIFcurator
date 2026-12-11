@@ -5,7 +5,7 @@ HTTPS, so that other people can use it from their web browser:
 
 | File | What it is |
 | --- | --- |
-| `Dockerfile` | The image: Python, Biopython, numpy, pandas, MMseqs2 and MUSCLE (from `environment-server.yml`), and the CIFcurator code |
+| `Dockerfile` | The image: Python, Biopython, numpy, pandas, matplotlib, scikit-learn and rcsb-api (for the dataset summary and the structural analysis), MMseqs2 and MUSCLE (from `environment-server.yml`), and the CIFcurator code |
 | `environment-server.yml` | The conda packages of the image (same versions as `../environment.yml`) |
 | `docker-compose.yml` | Runs the server and Caddy (HTTPS) together; settings come from `.env` |
 | `Caddyfile` | Caddy gets the HTTPS certificate by itself and passes the requests to the server |
