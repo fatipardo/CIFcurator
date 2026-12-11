@@ -33,33 +33,23 @@ The notebook explains each part of the script, and runs it for the tutorial. (Th
 
 > **Note:** This notebook sometimes does not display on the Github website, download and open in your browser.   
 
-### [Step 3.1. Assign MOLID to the entities found in the CIF files, version 1](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.1.AssignMolIDToEntitiesFoundInCIFfiles1.ipynb)
+### [Step 2. Assign MOLID to the entities found in the CIF files, version 1](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.1.AssignMolIDToEntitiesFoundInCIFfiles1.ipynb)
 
-The script goes over all the CIF files and collects all entities. The user can decide what Mol ID to assign them. In this example, we show the case in which we give a different ID to each entity found.
-This step is also important because it lists all the entities that were found in your ensemble, so it allows you to identify if there is a structure that doesn't belong. We show an example of this in this notebook.
+To be written...
 
-### [Step 3.2. Assign MOLID to the entities found in the CIF files, version 2](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.2.AssignMolIDToEntitiesFoundInCIFfiles2.ipynb)
+### [Step 3.1. Chain ID standardization](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step4.1.ChainIDStandardization.ipynb)
 
-Same as Step 3.1, but in our example, we give the same MOL ID to different entities. You may want to do this for example, if you want to give the same MOL ID to all ligands, or water molecules. Doing this will trigger a concatenation menu, which we show how to use.
-
-### [Step 3.3. Assign MOLID to the entities found in the CIF files, version 3](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.3AssignMolIDToEntitiesFoundInCIFfiles3.ipynb)
-
-In this notebook we show how to perform concatenations and conversions by using a conversion file (useful when a structure contains many entities). 
-We also show an option that allows users to keep a record of the changes introduced in this step (track old chain names, new chain names, entity names and file names).
-
-### [Step 4.1. Chain ID standardization](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step4.1.ChainIDStandardization.ipynb)
-
-Step 4 allows us to name each entity with whatever name we want. Step 4 makes sure that the chains that are the same (we do sequence alignment to determine similarity) in different CIF files, have a consistent name. Sometimes entities/chains are mislabeled in deposited structures, this step is recommended to identify any such cases. This step can also be used to identify any possible outliers, by seeing how all chains score compared to our reference. 
+Step 2 allows us to name each entity with whatever name we want. Step 3 makes sure that the chains that are the same (we do sequence alignment to determine similarity) in different CIF files, have a consistent name. Sometimes entities/chains are mislabeled in deposited structures, this step is recommended to identify any such cases. This step can also be used to identify any possible outliers, by seeing how all chains score compared to our reference. 
 
 We divide the tutorial for this step in two parts. The second part shows how to generate the reference sequences, as well as showing how to load them when running the script. Doing this could also help speed up this step, as it allows to run the script in parallel in batches. This is particularly important when working with large datasets, or with molecules with many chains. 
 
-### [Step 4.2. Chain ID standardization: generate reference sequences and how to load them](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step4.2.ChainIDStandardization.ipynb)
+### [Step 3.2. Chain ID standardization: generate reference sequences and how to load them](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step4.2.ChainIDStandardization.ipynb)
 
 In this tutorial, we show how the reference sequence is selected by our script, and show how the user can modify it. It also shows how to load the reference sequences, creating the opportunity for running this step in parallel, in batches, speeding up the whole process. 
 
-### [Step 5. Residue ID standardization](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step5.ResidueIDStandardization.ipynb)
+### [Step 4. Residue ID standardization](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step5.ResidueIDStandardization.ipynb)
 
-Following step 4, now that we have consistent chain (entity) naming among all structures in the ensemble, we want to make sure that the numbering is also consistent (that the same residue position has the same number in all structures).
+Following step 3, now that we have consistent chain (entity) naming among all structures in the ensemble, we want to make sure that the numbering is also consistent (that the same residue position has the same number in all structures).
 
 This is also the last step! You have a curated dataset!
 
