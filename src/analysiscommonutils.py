@@ -35,7 +35,14 @@ def structure_source(file_name):
     name = os.path.basename(file_name)
     if name.upper().startswith('AF-'):
         return 'AlphaFold'
-    if name.lower().startswith('pdb_') or (len(name) >= 4 and name[:4].isalnum() and name[0].isdigit()):
+    # DEC2026: a legacy ID is the whole name without the extension and the assembly suffix (1aw1+01.cif -> 1aw1), so
+    # a custom file such as 2026_model.cif is 'Other'
+    entry = name
+    for ext in ('.gz', '.cif'):
+        if entry.lower().endswith(ext):
+            entry = entry[:-len(ext)]
+    entry = entry.split('+')[0]
+    if name.lower().startswith('pdb_') or (len(entry) == 4 and entry.isalnum() and entry[0].isdigit()):
         return 'PDB'
     return 'Other'
 

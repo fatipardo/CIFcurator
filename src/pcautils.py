@@ -145,6 +145,18 @@ def coords_to_distvec(coords, tri_idx=None):
     return D[tri_idx], tri_idx
 
 
+def pair_from_ordinal(k, n):
+    """
+    DEC2026: positions (i, j), i < j, of the pairs number k in the row-major order of np.triu_indices(n, k=1).
+    Memory is proportional to n and len(k), not to n**2.
+    """
+    k = np.asarray(k, dtype=np.int64)
+    starts = np.concatenate([[0], np.cumsum(np.arange(n - 1, 0, -1, dtype=np.int64))])   # first ordinal of each row
+    i = np.searchsorted(starts, k, side='right') - 1
+    j = k - starts[i] + i + 1
+    return i, j
+
+
 def distance_features(all_coords, max_pairs=300000, seed=0):
     """
     Distance-feature matrix X of shape (M, P) (PLOT_PCA_PER_SUBTYPE_AND_CLUSTER.ipynb).
@@ -160,12 +172,15 @@ def distance_features(all_coords, max_pairs=300000, seed=0):
         Indices (i, j) of the positions of each pair.
     """
     n = all_coords.shape[1]
-    tri_idx = np.triu_indices(n, k=1)
-    if len(tri_idx[0]) > max_pairs:
-        print('WARNING: {0} distance pairs, a random subset of {1} is used (--max-pairs)'.format(len(tri_idx[0]),
-                                                                                              max_pairs))
-        pick = np.sort(np.random.default_rng(seed).choice(len(tri_idx[0]), max_pairs, replace=False))
-        tri_idx = (tri_idx[0][pick], tri_idx[1][pick])
+    total = n * (n - 1) // 2
+    if total > max_pairs:
+        print('WARNING: {0} distance pairs, a random subset of {1} is used (--max-pairs)'.format(total, max_pairs))
+        # DEC2026: the pair numbers (row-major order of np.triu_indices) are sampled first and only those are turned
+        # into (i, j), so the full upper triangle (3 GB at 20000 positions) is never built; same pairs as before
+        pick = np.sort(np.random.default_rng(seed).choice(total, max_pairs, replace=False))
+        tri_idx = pair_from_ordinal(pick, n)
+    else:
+        tri_idx = np.triu_indices(n, k=1)
     # DEC2026: only the selected pairs are computed (not the full N x N x 3 difference array of each structure), so
     # --max-pairs also bounds the memory
     pi, pj = tri_idx

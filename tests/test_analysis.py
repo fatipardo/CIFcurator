@@ -163,6 +163,11 @@ class TestReadPoints(TempDirTestCase):
         self.assertEqual(analysiscommonutils.structure_source('pdb_00001aw1+01'), 'PDB')
         self.assertEqual(analysiscommonutils.structure_source('1aw1+00.cif'), 'PDB')
         self.assertEqual(analysiscommonutils.structure_source('my_model.cif'), 'Other')
+        # DEC2026 (PR #243 review 2): the whole legacy ID must be four characters
+        self.assertEqual(analysiscommonutils.structure_source('2026_model.cif'), 'Other')
+        self.assertEqual(analysiscommonutils.structure_source('1abcd+01.cif'), 'Other')
+        self.assertEqual(analysiscommonutils.structure_source('1AW1.cif'), 'PDB')
+        self.assertEqual(analysiscommonutils.structure_source('1aw1'), 'PDB')
 
 
 class TestPositionSets(TempDirTestCase):
@@ -301,6 +306,15 @@ class TestRigidCore(unittest.TestCase):
         sep = dict((lab, med) for lab, med, _ in rigidcoreutils.body_separation(self.sd, self.bodies))
         self.assertGreater(sep['between bodies 1 and 2'], 4 * sep['within body 1'])
 
+    def test_body_separation_without_observed_cross_pairs(self):
+        # DEC2026 (PR #243 review 2): bodies never observed together give NaN statistics instead of crashing
+        sd = np.full((6, 6), np.nan)
+        sd[:3, :3] = 0.2
+        sd[3:, 3:] = 0.3
+        sep = rigidcoreutils.body_separation(sd, [{'largest': [0, 1, 2]}, {'largest': [3, 4, 5]}])
+        self.assertAlmostEqual(sep[0][1], 0.2)
+        self.assertTrue(np.isnan(sep[2][1]) and np.isnan(sep[2][2]))
+
     def test_clique_search_limit(self):
         # DEC2026: the search stops with CliqueSearchTooLarge (not a bare RuntimeError) when it reaches its limit
         adj = np.ones((60, 60), bool)
@@ -427,6 +441,22 @@ class TestPCA(unittest.TestCase):
             v, _ = pcautils.coords_to_distvec(X[k], tri_idx=(pi, pj))
             np.testing.assert_allclose(feats[k], v)
 
+    def test_pair_from_ordinal_matches_triu_indices(self):
+        # DEC2026 (PR #243 review 2): the sampled pairs are decoded without building the full upper triangle
+        for n in (2, 3, 7, 50, 301):
+            ti, tj = np.triu_indices(n, k=1)
+            i, j = pcautils.pair_from_ordinal(np.arange(len(ti)), n)
+            np.testing.assert_array_equal(i, ti)
+            np.testing.assert_array_equal(j, tj)
+        # same pairs as the earlier triu_indices + choice sampling
+        X = two_domain_coords(n_struct=3, n_res=80, hinge=40)
+        with quiet():
+            _, (pi, pj) = pcautils.distance_features(X, max_pairs=500, seed=0)
+        ti, tj = np.triu_indices(80, k=1)
+        pick = np.sort(np.random.default_rng(0).choice(len(ti), 500, replace=False))
+        np.testing.assert_array_equal(pi, ti[pick])
+        np.testing.assert_array_equal(pj, tj[pick])
+
     def test_iterative_fit_removes_rigid_motion(self):
         X = two_domain_coords(n_struct=10)
         mask = np.zeros(X.shape[1], bool)
@@ -460,6 +490,48 @@ class TestDomains(TempDirTestCase):
         self.assertEqual(summaryutils.pdbid_from_filename('pdb_00001aw1+01.cif'), 'pdb_00001aw1')
         self.assertEqual(summaryutils.legacy_pdbid('pdb_00001aw1'), '1AW1')
         self.assertEqual(summaryutils.legacy_pdbid('AF-P60174-F1'), 'AF_AFP60174F1')
+
+
+class TestQueryRCSB(TempDirTestCase):
+    """DEC2026 (PR #243 review 2): a failed API answer is not cached as 'unknown entry'."""
+
+    def fake_api(self, answer):
+        class FakeQuery(object):
+            def __init__(self, input_type, input_ids, return_data_list):
+                self.ids = input_ids
+
+            def exec(self):
+                return answer(self.ids)
+        mod = type(sys)('rcsbapi.data')
+        mod.DataQuery = FakeQuery
+        pkg = type(sys)('rcsbapi')
+        pkg.data = mod
+        return {'rcsbapi': pkg, 'rcsbapi.data': mod}
+
+    def query(self, answer, cache):
+        saved = {k: sys.modules.get(k) for k in ('rcsbapi', 'rcsbapi.data')}
+        sys.modules.update(self.fake_api(answer))
+        try:
+            with quiet():
+                return summaryutils.query_rcsb(['1AG1', '9ZZZ'], cache_file=cache)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    sys.modules.pop(k, None)
+                else:
+                    sys.modules[k] = v
+
+    def test_error_answer_is_not_cached(self):
+        cache = os.path.join(self.tmp, 'cache.json')
+        got = self.query(lambda ids: {'errors': [{'message': 'backend down'}], 'data': None}, cache)
+        self.assertEqual(got, {})
+        with open(cache) as f:
+            self.assertEqual(json.load(f), {})
+        # the next run asks again; an unknown entry (null) is then cached as None
+        got = self.query(lambda ids: {'data': {'entries': [{'rcsb_id': '1AG1'}, None]}}, cache)
+        self.assertEqual(list(got), ['1AG1'])
+        with open(cache) as f:
+            self.assertEqual(json.load(f), {'1AG1': {'rcsb_id': '1AG1'}, '9ZZZ': None})
 
 
 class TestAnalysisScript(TempDirTestCase):
@@ -639,6 +711,34 @@ class TestAnalysisScript(TempDirTestCase):
             proc = self.run_script(['summary', bank, out, '--offline', '--cache', cache, '--overwrite'])
             self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
             self.assertTrue(os.path.exists(cache))
+
+    def test_common_overwrite_keeps_input_files(self):
+        # DEC2026 (PR #243 review 2): --overwrite does not delete --labels or --exclude files inside the output dir
+        bank = os.path.join(self.tmp, 'resid_bank')
+        names = write_bank(bank, two_domain_coords(n_struct=12))
+        out = os.path.join(self.tmp, 'out_inputs')
+        labels = self.write(os.path.join('out_inputs', 'inputs', 'labels.csv'),
+                            'FileName,Group\n' + ''.join('{0}.cif,g{1}\n'.format(n, i % 2) for i, n in enumerate(names)))
+        exclude = self.write(os.path.join('out_inputs', 'exclude.txt'), names[0] + '\n')
+        self.write(os.path.join('out_inputs', 'run.log'), 'earlier run\n')
+        for _ in range(2):
+            proc = self.run_script(['common', bank, out, '--pca', 'distance', '--labels', labels, '--color-by',
+                                    'Group', '--exclude', exclude, '--overwrite'])
+            self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+            self.assertTrue(os.path.exists(labels) and os.path.exists(exclude))
+            with open(os.path.join(out, 'structures_used.csv')) as f:
+                self.assertNotIn(names[0], f.read())
+
+    def test_common_pca_skipped_with_one_feature(self):
+        # DEC2026 (PR #243 review 2): one distance feature gives one PC; the PCA is skipped with a warning
+        bank = os.path.join(self.tmp, 'resid_bank')
+        write_bank(bank, two_domain_coords(n_struct=12))
+        out = os.path.join(self.tmp, 'out_onepair')
+        proc = self.run_script(['common', bank, out, '--pca', 'distance', '--max-pairs', '1'])
+        self.assertEqual(proc.returncode, 0, proc.stdout[-2000:] + proc.stderr[-2000:])
+        self.assertIn('PCA skipped', proc.stdout)
+        self.assertTrue(os.path.exists(os.path.join(out, 'report.pdf')))
+        self.assertFalse(os.path.exists(os.path.join(out, 'pca', 'pca_scores.csv')))
 
     def test_summary_offline_with_cache(self):
         bank = os.path.join(self.tmp, 'TIM', 'raw_bank')
