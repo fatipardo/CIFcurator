@@ -118,6 +118,14 @@ def superposition_core(X, kinds, eligible, verbose=True):
                     print('  stopping: cutoff {0:.1f} A would leave only {1} positions'.format(cut, int(new.sum())))
                 cut = None
                 break
+            # DEC2026: enough positions in total, but every structure may miss a different few of them; then none
+            # could be superposed on the new core, so the last core that could be used is kept
+            if not (have[:, new].sum(1) >= MIN_FIT).any():
+                if verbose:
+                    print('  stopping: at cutoff {0:.1f} A no structure has {1} of the {2} core positions'.format(
+                        cut, MIN_FIT, int(new.sum())))
+                cut = None
+                break
             if np.array_equal(new, core):
                 break
             core = new

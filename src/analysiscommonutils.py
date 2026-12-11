@@ -133,6 +133,10 @@ def read_points(cif_file, chains):
                 continue
             kind = entity_kind[entity[i]]
         else:
+            # DEC2026: non-polymer atoms are skipped here too: a calcium ion (atom CA) with the same author chain and
+            # residue number as a protein residue would otherwise replace its CA
+            if label_seq[i] in ('.', '?'):
+                continue
             kind = residue_kind.get((chain[i], seq[i], ins[i]))
             if kind is None:
                 continue
