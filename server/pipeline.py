@@ -108,10 +108,11 @@ class StepFailed(Exception):
     pass
 
 
-def package_env():
+def package_path():
     """
-    Environment in which `import CIFcurator` gives this checkout's src/, even if another
-    version of CIFcurator is installed (the package lives in src/, see setup.py package_dir).
+    Folder in which `import CIFcurator` gives this checkout's src/, even if another version of
+    CIFcurator is installed, or none (the Docker image only copies src/; the package lives in src/,
+    see setup.py package_dir).
     """
     shim = os.path.join(tempfile.gettempdir(), 'cifcurator_server_pylib_{0}'.format(os.getuid()))
     link = os.path.join(shim, 'CIFcurator')
@@ -120,6 +121,19 @@ def package_env():
         tmp = link + '.{0}'.format(os.getpid())
         os.symlink(SRC_DIR, tmp)
         os.replace(tmp, link)
+    return shim
+
+
+def import_package():
+    """Lets this process (not only the scripts it starts) `import CIFcurator` from this checkout."""
+    shim = package_path()
+    if shim not in sys.path:
+        sys.path.insert(0, shim)
+
+
+def package_env():
+    """Environment in which `import CIFcurator` gives this checkout's src/ (see package_path)."""
+    shim = package_path()
     env = os.environ.copy()
     env['PYTHONPATH'] = os.pathsep.join(p for p in (shim, env.get('PYTHONPATH')) if p)
     env['PYTHONWARNINGS'] = 'ignore::SyntaxWarning'
@@ -401,6 +415,7 @@ class AnalysisRun(StepRunner):
 
     def link_points(self):
         """Hard links of the points of an earlier analysis, named for this bank (see analysiscommonutils)."""
+        import_package()  # the server starts this process without package_env(), see package_path
         from CIFcurator.analysiscommonutils import points_bank_tag
         old, new = points_bank_tag(self.points_bank), points_bank_tag(self.bank_dir)
         target = os.path.join(self.projdir, 'analysis', 'points')
