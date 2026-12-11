@@ -170,7 +170,9 @@ def run_header(mode, input_dir):
     return ['Command: ' + ' '.join(sys.argv),
             'CIFcurator version: {0}'.format(cifcurator_version()),
             'Date: {0}'.format(datetime.datetime.now().strftime('%Y-%m-%d %H:%M')),
-            'Input: {0}'.format(os.path.abspath(input_dir)), '']
+            # DEC2026: the paths as given, not absolute: on the CIFcurator server the absolute path holds the job
+            # number, and the report may be shared
+            'Input: {0}'.format(input_dir), '']
 
 
 #################
@@ -591,7 +593,7 @@ def compute_pca(args, names, X, common, source, labels_pos, core_res, bodies, oc
         warnings.append('DBSCAN left {0} of {1} structures ({2:.0%}) as noise (cluster -1). eps {3} may be too small '
                         'for this bank: check the k-distance plot {4} (a good eps sits near the elbow of the curve) '
                         'and rerun with another --eps.'.format(n_noise, len(clusters), n_noise / len(clusters),
-                                                                eps_text(args), os.path.abspath(kdist)))
+                                                                eps_text(args), kdist))
     used_names = [n for n, u in zip(names, use) if u]
     used_source = source[use]
     print('explained variance: ' + ', '.join('PC{0} {1:.1f}%'.format(k + 1, 100 * e) for k, e in
@@ -643,7 +645,7 @@ def write_common_report(args, chains, names, keys, kinds, source, numbers, occup
         'Only structures with at least one chain of --chains are analysed: {0} of the {1} structures read ({2} left '
         'out). '
         'All structures read, used or not (with the reason), are listed in {3}.'.format(
-            len(names), n_read, n_read - len(names), os.path.abspath(os.path.join(args.outdir, 'structures_used.csv'))),
+            len(names), n_read, n_read - len(names), os.path.join(args.outdir, 'structures_used.csv')),
         'Positions: {0} in total; {1} in the occupancy set (protein >= {2:.0%}, nucleic >= {3:.0%} of the '
         'structures); {4} in the common set (present in every structure).'.format(
             len(keys), int(occ_set.sum()), args.occ_protein, args.occ_nucleic, int(common.sum())),

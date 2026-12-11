@@ -48,6 +48,9 @@
   .pending { background:#EBEAE6; color:var(--muted); } .running, .queued { background:#FFF4C7; color:var(--run); }
   .done { background:#E3F2EC; color:var(--ok); } .failed, .cancelled { background:#F9E3E3; color:var(--bad); }
   .skipped { background:#EBEAE6; color:var(--muted); } .reused { background:#E1ECF5; color:var(--link-dark); }
+  .warning { background:#FFF4C7; color:var(--run); }
+  label.check.radio { font-weight:normal; margin:6px 0 0; }
+  #job-curation { margin:0 0 10px; }
   select { padding:7px 10px; font:inherit; border:1px solid var(--line); border-radius:6px; max-width:100%; }
   #rerun-plan.error { font-size:14px; }
   .file-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
@@ -172,15 +175,75 @@
       You can also bookmark this page: <a id="job-link"></a></p>
     <p id="job-expiry"></p>
   </div>
+  <p id="job-curation" class="hint" hidden>Structural analysis of the curation job <a href="#" id="job-curation-link"></a>.</p>
   <p id="job-summary" class="hint"></p>
   <ol class="steps" id="steps"></ol>
   <p id="job-error" class="error"></p>
   <p id="job-files" class="hint" hidden></p>
   <div class="actions">
     <a class="button" id="download" hidden>Download zip file</a>
+    <button class="secondary" id="analyze" hidden>Analyze this bank</button>
     <button class="secondary" id="rerun" hidden>Change and rerun</button>
     <button class="secondary" id="cancel" hidden>Cancel</button>
   </div>
+</section>
+
+<section class="card" id="analysis-card" hidden>
+  <h2 id="analysis-title">Structural analysis</h2>
+  <p class="hint">The rigid core, the rigid bodies and the PCA of the curated structures (<code>CIFcurator_analysis.py common</code>), for the chains you give.
+    It runs as a new job, with its own job number, and it is deleted when the curation job is.</p>
+  <form id="analysis-form">
+    <input type="hidden" name="source" id="analysis-source">
+    <label for="chains">Chains to analyse</label>
+    <input type="text" id="chains" name="chains" placeholder="e.g. A" maxlength="200" required autocomplete="off" spellcheck="false">
+    <p class="hint">Chain IDs as the curation named them (case sensitive): <code>input_file.txt</code> in the zip file of the curation gives the chain IDs of every entity.
+      <b>One chain at a time is recommended.</b> Chains given together (e.g. <code>A,B</code>) are analysed as one set.</p>
+
+    <label>Type of PCA</label>
+    <label class="check radio"><input type="radio" name="pca" value="superpose" checked> superpose</label>
+    <p class="hint">PCA of the coordinates after superposition on the rigid core: for proteins that move as one piece (e.g. triosephosphate isomerase).</p>
+    <label class="check radio"><input type="radio" name="pca" value="distance"> distance</label>
+    <p class="hint">PCA of the distances between residues, without superposition: for proteins with several rigid parts that move relative to each other (e.g. Cas9).</p>
+
+    <label for="analysis-exclude">Structures to leave out</label>
+    <textarea id="analysis-exclude" name="exclude" rows="3" placeholder="e.g.&#10;pdb_00008ewg+01&#10;1abc"></textarea>
+    <p class="hint">One per line: a file name of the bank (<code>pdb_00001abc+01</code>, with or without <code>.cif</code>), an entry (<code>pdb_00001abc</code>) or a PDB ID (<code>1abc</code>).
+      The report of an analysis, and <code>common_set_outliers.csv</code> in its zip file, list the structures whose removal would grow the set of positions common to all structures: leave them out with "Change and rerun".</p>
+
+    <label class="check"><input type="checkbox" id="redo_summary" name="redo_summary"> Also make the dataset summary again</label>
+    <p class="hint" id="redo-summary-hint">Every curation ends with the dataset summary (organisms, domains, resolution, year, from the RCSB PDB Data API), which also colours the PCA by domain.
+      Tick this if it could not be made, or to make it again.</p>
+
+    <label for="analysis-email">Email (optional)</label>
+    <input type="email" id="analysis-email" name="email" maxlength="254" placeholder="you@example.org" autocomplete="email">
+    <p class="hint">You will get an email when the analysis ends. Your email address is deleted once the email is sent.</p>
+
+    <details>
+      <summary>Advanced Options</summary>
+      <label for="rigid_cutoff">Rigid cutoff (Å)</label>
+      <input type="number" id="rigid_cutoff" name="rigid_cutoff" min="0.1" max="20" step="0.1" placeholder="2.0">
+      <p class="hint">A pair of residues is rigid when the standard deviation of its distance over all structures is below this. Default 2.0 Å, for small and medium proteins.
+        <b>Large proteins with many structures (e.g. Cas9) need a smaller cutoff, about 0.6 Å</b>: at 2.0 Å the search for rigid bodies reaches its limit and the report has none (the rigid core and the PCA are still made).</p>
+      <label class="check"><input type="checkbox" id="skip_rigid" name="skip_rigid"> Skip the rigid bodies (only the rigid core and the PCA)</label>
+      <label for="eps">DBSCAN eps (Å)</label>
+      <input type="number" id="eps" name="eps" min="0.01" step="any" placeholder="1.0">
+      <p class="hint">Neighbourhood radius of the clustering of the structures on the first PCs. Default 1.0 Å. The k-distance plot of the report helps to choose it (near the elbow of the curve).</p>
+      <label for="min_samples">DBSCAN min-samples</label>
+      <input type="number" id="min_samples" name="min_samples" min="1" max="1000" step="1" placeholder="2">
+      <p class="hint">Smallest number of structures in a cluster. Default 2.</p>
+      <label for="n_pcs">Number of PCs</label>
+      <input type="number" id="n_pcs" name="n_pcs" min="2" max="10" step="1" placeholder="3">
+      <p class="hint">PCs used for the clustering and shown in the plots. Default 3.</p>
+    </details>
+
+    <p id="analysis-plan" class="hint" hidden></p>
+    <p id="analysis-warning" class="warn" hidden></p>
+    <div class="actions">
+      <button type="submit" id="analysis-submit">Run analysis</button>
+      <button type="button" class="secondary" id="analysis-close">Close</button>
+      <span id="analysis-error" class="error"></span>
+    </div>
+  </form>
 </section>
 
 <section class="card" id="recent-card" hidden>
@@ -288,6 +351,7 @@ $('rerun-clear').addEventListener('click', ev => { ev.preventDefault(); clearRer
 $('rerun').addEventListener('click', () => {
   const job = currentData;
   if (!job) return;
+  if (job.kind === 'analysis') return openAnalysis(job);
   $('keyword').value = job.keyword;
   $('csm').checked = !!job.csm;
   $('csm-options').hidden = !job.csm;
@@ -301,6 +365,76 @@ $('rerun').addEventListener('click', () => {
   $('form').querySelector('details').open = true;
   updatePlan();
   $('form').scrollIntoView({behavior: 'smooth', block: 'start'});
+});
+
+// -- Structural analysis of a curation (or "Change and rerun" of an analysis): POST /api/analyses
+let analysisPlanTimer = null, analysisPlanRequest = 0, analysisDefaultsPending = false;
+function openAnalysis(job) {
+  const rerun = job.kind === 'analysis';
+  $('analysis-form').reset();
+  $('analysis-source').value = job.number;
+  $('analysis-title').textContent = (rerun ? 'Change and rerun the analysis: ' : 'Structural analysis: ') + job.keyword;
+  $('analysis-submit').textContent = rerun ? 'Rerun analysis' : 'Run analysis';
+  $('analysis-error').textContent = '';
+  if (rerun) {
+    $('chains').value = (job.chains || []).join(',');
+    for (const r of document.querySelectorAll('#analysis-form input[name=pca]')) r.checked = r.value === job.pca;
+    $('analysis-exclude').value = (job.exclude || []).join('\n');
+    $('rigid_cutoff').value = job.rigid_cutoff ?? '';
+    $('skip_rigid').checked = !!job.skip_rigid;
+    $('eps').value = job.eps ?? '';
+    $('min_samples').value = job.min_samples ?? '';
+    $('n_pcs').value = job.n_pcs ?? '';
+    $('analysis-form').querySelector('details').open =
+      [job.rigid_cutoff, job.eps, job.min_samples, job.n_pcs].some(v => v != null) || !!job.skip_rigid;
+  }
+  analysisDefaultsPending = true;  // "make the summary again" is ticked when the curation's summary was not made
+  $('analysis-card').hidden = false;
+  updateAnalysisPlan();
+  $('analysis-card').scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+$('analyze').addEventListener('click', () => { if (currentData) openAnalysis(currentData); });
+$('analysis-close').addEventListener('click', () => { $('analysis-card').hidden = true; });
+function scheduleAnalysisPlan() { clearTimeout(analysisPlanTimer); analysisPlanTimer = setTimeout(updateAnalysisPlan, 400); }
+$('analysis-form').addEventListener('input', scheduleAnalysisPlan);
+
+async function updateAnalysisPlan() {
+  const request = ++analysisPlanRequest;
+  let plan;
+  try {
+    const res = await fetch('/api/analysis-plan', {method: 'POST', body: new FormData($('analysis-form'))});
+    plan = await res.json();
+  } catch (err) { return; }
+  if (request !== analysisPlanRequest) return;
+  if (analysisDefaultsPending && plan.summary_ok != null) {
+    $('redo_summary').checked = !plan.summary_ok;
+    analysisDefaultsPending = false;
+  }
+  $('redo-summary-hint').textContent = plan.summary_ok === false ?
+    'The dataset summary of this curation could not be made (or was made before this server made one), so it is made again with this analysis. It also colours the PCA by domain.' :
+    'Every curation ends with the dataset summary (organisms, domains, resolution, year, from the RCSB PDB Data API), which also colours the PCA by domain. Tick this to make it again.';
+  $('analysis-plan').hidden = false;
+  $('analysis-plan').className = plan.error ? 'error' : 'hint';
+  $('analysis-plan').textContent = plan.error || plan.message || '';
+  $('analysis-warning').hidden = !plan.warning;
+  $('analysis-warning').textContent = plan.warning || '';
+}
+
+$('analysis-form').addEventListener('submit', async ev => {
+  ev.preventDefault();
+  $('analysis-error').textContent = '';
+  $('analysis-submit').disabled = true;
+  try {
+    const res = await fetch('/api/analyses', {method: 'POST', body: new FormData($('analysis-form'))});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    $('analysis-card').hidden = true;
+    showJob(data.id);
+  } catch (err) {
+    $('analysis-error').textContent = err.message;
+  } finally {
+    $('analysis-submit').disabled = false;
+  }
 });
 
 $('cancel').addEventListener('click', async () => {
@@ -320,6 +454,11 @@ $('check-form').addEventListener('submit', ev => {
   $('check-error').textContent = /^[2-9A-HJKMNP-Z]{16}$/.test(id) ? '' :
     'A job number has 16 letters and digits, e.g. K7QF-2M9X-HT4P-WN8D.';
   if (!$('check-error').textContent) showJob(id);
+});
+
+$('job-curation-link').addEventListener('click', ev => {
+  ev.preventDefault();
+  if (currentData && currentData.curation_number) showJob(currentData.curation_number);
 });
 
 $('copy').addEventListener('click', async () => {
@@ -345,7 +484,9 @@ function showJob(id) {
   $('job-link').textContent = $('job-link').href = jobUrl(currentJob);
   for (const id of ['job-summary', 'job-expiry', 'job-error']) $(id).textContent = '';
   $('steps').replaceChildren();
-  $('download').hidden = $('cancel').hidden = $('rerun').hidden = $('job-files').hidden = true;
+  $('download').hidden = $('cancel').hidden = $('rerun').hidden = $('job-files').hidden = $('analyze').hidden = true;
+  $('job-curation').hidden = true;
+  $('analysis-card').hidden = true;  // the form belongs to the job shown before
   currentData = null;
   refresh();
   $('job-card').scrollIntoView({behavior: 'smooth', block: 'start'});
@@ -380,8 +521,17 @@ async function refresh() {
 }
 
 function renderJob(job) {
-  $('job-title').textContent = 'Job: ' + job.keyword;
-  let summary = 'Submitted ' + fmtTime(job.submitted) + ' · threshold ' + job.threshold +
+  const analysis = job.kind === 'analysis';
+  $('job-title').textContent = analysis ? 'Analysis: ' + job.keyword + ', chain ' + job.chains.join(',') : 'Job: ' + job.keyword;
+  $('job-curation').hidden = !analysis;
+  if (analysis) $('job-curation-link').textContent = job.curation_number;
+  let summary = analysis ? 'Submitted ' + fmtTime(job.submitted) + ' · chains ' + job.chains.join(',') + ' · PCA: ' + job.pca +
+    ' · structures left out: ' + (job.exclude && job.exclude.length ? job.exclude.length + ' name(s) given' : 'none') +
+    ' · rigid cutoff ' + (job.skip_rigid ? 'none (rigid bodies skipped)' : (job.rigid_cutoff ?? 2.0) + ' Å') +
+    (job.eps != null ? ' · DBSCAN eps ' + job.eps + ' Å' : '') + (job.min_samples != null ? ' · min-samples ' + job.min_samples : '') +
+    (job.n_pcs != null ? ' · ' + job.n_pcs + ' PCs' : '') + (job.redo_summary ? ' · dataset summary made again' : '') +
+    (job.notify ? ' · an email will be sent when it ends' : '') :
+    'Submitted ' + fmtTime(job.submitted) + ' · threshold ' + job.threshold +
     ' · computed models: ' + (job.csm ? (job.max_models ? 'up to ' + job.max_models : 'all') : 'no') +
     ' · chain names: ' + (job.input_file ? 'your input file' : 'automatic (MMseqs2 clusters)') +
     ' · reference sequences: ' + (job.reference_json ? 'your JSON file' : 'automatic (consensus)') +
@@ -395,7 +545,8 @@ function renderJob(job) {
   $('job-summary').textContent = summary;
   $('job-expiry').textContent = job.expires ?
     'This job and its results will be deleted on ' + fmtTime(job.expires) +
-      (job.rerun ? ', with the earlier job whose downloads it reuses' : '') + '. Download the zip file before then.' :
+      (analysis ? ', with the curation job it analyses' : job.rerun ? ', with the earlier job whose downloads it reuses' : '') +
+      '. Download the zip file before then.' :
     (config.retention_days ? 'The job and its results will be deleted ' + config.retention_days + ' days after it ends.' : '');
 
   const steps = $('steps');
@@ -416,9 +567,13 @@ function renderJob(job) {
   $('download').hidden = !job.zip_ready;
   $('download').href = '/api/jobs/' + job.id + '/download';
   $('download').textContent = job.state === 'done' ? 'Download zip file' : 'Download zip file (partial results)';
+  const warned = job.steps.filter(s => s.state === 'warning');
+  if (job.state === 'done' && warned.length)
+    $('job-error').textContent = warned.map(s => s.title + ': ' + (s.summary || 'warning')).join('\n');
   $('cancel').hidden = !(job.state === 'queued' || job.state === 'running');
   currentData = job;
   $('rerun').hidden = !job.can_rerun;
+  $('analyze').hidden = !job.can_analyze;
   const files = $('job-files');
   files.replaceChildren();
   if (job.files && job.files.length && job.state !== 'queued' && job.state !== 'running') {

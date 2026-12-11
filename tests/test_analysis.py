@@ -247,6 +247,21 @@ class TestPositionSets(TempDirTestCase):
         self.assertEqual(len(os.listdir(pdir)), 24)
         self.assertGreater(np.nanmin(np.abs(a[2][:, :10] - b[2][:, :10])), 1.0)
 
+    def test_points_cache_names_use_the_bank_tag(self):
+        # DEC2026: the CIFcurator server renames the cached points of an earlier analysis with points_bank_tag
+        # (server/pipeline.py AnalysisRun.link_points): it must be the tag of the file names, and SHA-256 of the real path
+        import hashlib
+        bank = os.path.join(self.tmp, 'bank')
+        tag = analysiscommonutils.points_bank_tag(bank)
+        self.assertEqual(tag, hashlib.sha256(os.path.realpath(bank).encode('utf-8')).hexdigest()[:16])
+        pdir = os.path.join(self.tmp, 'points')
+        os.makedirs(pdir)
+        with quiet():
+            analysiscommonutils.load_bank_points(bank, ['A'], points_dir=pdir)
+        names = os.listdir(pdir)
+        self.assertEqual(len(names), 12)
+        self.assertTrue(all(n.rsplit('.', 5)[1] == tag and n.endswith('.points.tsv') for n in names), names[:2])
+
     def test_points_cache_belongs_to_its_chains(self):
         # DEC2026 (PR #243 review 4): the cache names of different chain lists differ even ignoring case (chains 'AB'
         # and 'Ab' are one file on macOS) and are not confused by '_' (--chains A,B and a chain 'A_B')

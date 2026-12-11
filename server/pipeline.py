@@ -23,7 +23,15 @@ Steps, all written inside projdir:
      (with StandardSequences.json and ChainStandardizationRecord.txt).
   5  CIFcurator_ResidueStandardization.py: residue renumbering with the occupancy threshold
      (--threshold, default 80). Output: standard_ResidueID_bank (with OldResID_NewResID_Map.csv).
-     The MUSCLE alignments are kept in residue_alignments/.
+     The MUSCLE alignments are kept in residue_alignments/. The polymer chains of the bank are
+     counted in logs/bank_chains.json (the server checks the chains of an analysis against it).
+  Dataset summary: CIFcurator_analysis.py summary of standard_ResidueID_bank (organisms, domains,
+     resolution, year, from the RCSB PDB Data API), in summary/. If it cannot be made (e.g. the API
+     cannot be reached), the run still succeeds: the step is marked 'warning'.
+
+Structural analysis of a finished run (pipeline.py _analysis, run by the server for an analysis
+job): CIFcurator_analysis.py common of the bank, for the chains given, in analysis/ (and the
+summary again in summary/ with --redo-summary). It is coloured by the Domain column of the summary.
 
 Rerun from a later step (--start-step): the steps before it are not run again, their output
 already in projdir is used (state "reused"). With --reuse-from, that output is first taken from the
@@ -70,8 +78,17 @@ STEPS = [
     ('molid', 'Step 3: entity (MolID) chain naming'),
     ('chainid', 'Step 4: chain ID standardization'),
     ('residueid', 'Step 5: residue number standardization'),
+    ('summary', 'Dataset summary'),
     ('zip', 'Package results'),
 ]
+# The steps of an analysis job (pipeline.py _analysis)
+ANALYSIS_STEPS = [
+    ('summary', 'Dataset summary (made again)'),
+    ('common', 'Structural analysis: rigid core and PCA'),
+    ('zip', 'Package results'),
+]
+ANALYSIS_SCRIPT = os.path.join(SCRIPTS_DIR, 'CIFcurator_analysis.py')
+SUMMARY_API_ERROR = 'returned an error for a batch'  # printed by summaryutils.query_rcsb when the API fails
 
 # Steps that a rerun can start from, and what every step writes in projdir (what a rerun reuses)
 RERUN_STEPS = ['exclude', 'molid', 'chainid', 'residueid']
@@ -82,7 +99,8 @@ STEP_OUTPUTS = {
               'polymer_nonpolymer_collisions.txt', 'per_file_entity_chain_differences.txt', 'standard_MolID_bank',
               'logs/molid.log'],
     'chainid': ['standard_ChainID_bank', 'logs/chainid.log'],
-    'residueid': ['residue_alignments', 'standard_ResidueID_bank', 'logs/residueid.log'],
+    'residueid': ['residue_alignments', 'standard_ResidueID_bank', 'logs/residueid.log', 'logs/bank_chains.json'],
+    'summary': ['summary', 'logs/summary.log'],
 }
 
 
@@ -106,36 +124,25 @@ def package_env():
     env['PYTHONPATH'] = os.pathsep.join(p for p in (shim, env.get('PYTHONPATH')) if p)
     env['PYTHONWARNINGS'] = 'ignore::SyntaxWarning'
     env['PYTHONUNBUFFERED'] = '1'
+    env.setdefault('MPLBACKEND', 'Agg')  # the analysis draws its plots into files: no display on a server
     return env
 
 
-class Pipeline:
-    def __init__(self, keyword, projdir, seqfile, input_file=None, reference_json=None,
-                 threshold=DEFAULT_THRESHOLD, csm=False, max_models=None, exclude=None,
-                 update_seqfile=False, seqres_max_age_days=None, start_step=None, max_entries=None):
-        self.keyword = keyword
-        self.max_entries = max_entries  # None: no limit on the number of PDB entries to download
-        self.exclude = list(exclude or [])  # names given by the user (see match_structures)
-        self.excluded_files = []  # the files of clean_bank they matched
-        self.csm = csm
-        self.max_models = max_models
+class StepRunner:
+    """Runs steps (scripts as processes) in projdir, and keeps the record of their states in projdir/logs/steps.json."""
+    step_list = STEPS
+
+    def __init__(self, projdir):
         self.projdir = os.path.abspath(projdir)
-        self.seqfile = os.path.abspath(seqfile)
-        self.input_file = os.path.abspath(input_file) if input_file else None
-        self.reference_json = os.path.abspath(reference_json) if reference_json else None
-        self.threshold = threshold
-        self.update_seqfile = update_seqfile
-        self.seqres_max_age_days = seqres_max_age_days
-        self.start_step = start_step  # None: from Step 1; else one of RERUN_STEPS
         self.logdir = os.path.join(self.projdir, 'logs')
         self.env = package_env()
-        self.status = {key: {'title': title, 'state': 'pending'} for key, title in STEPS}
+        self.status = {key: {'title': title, 'state': 'pending'} for key, title in self.step_list}
 
     # -- bookkeeping ------------------------------------------------------------------
     def write_status(self):
         path = os.path.join(self.logdir, 'steps.json')
         with open(path + '.tmp', 'w') as f:
-            json.dump({'steps': [dict(key=k, **self.status[k]) for k, _ in STEPS]}, f, indent=2)
+            json.dump({'steps': [dict(key=k, **self.status[k]) for k, _ in self.step_list]}, f, indent=2)
         os.replace(path + '.tmp', path)
 
     def set_state(self, key, state, **extra):
@@ -178,6 +185,52 @@ class Pipeline:
             self.set_state(key, 'failed', finished=time.time(), error=str(err))
             raise
         self.set_state(key, 'done', finished=time.time())
+
+    def summary_step(self, bank_dir, name):
+        """
+        The dataset summary (CIFcurator_analysis.py summary) of bank_dir in projdir/summary. Never fails the run: if
+        it cannot be made, or the RCSB PDB Data API answered with errors, the step is marked 'warning'. Returns the
+        Domain table it wrote (summary/<name>_domains.csv), or None.
+        """
+        self.set_state('summary', 'running', started=time.time())
+        outdir = os.path.join(self.projdir, 'summary')
+        cmd = [sys.executable, ANALYSIS_SCRIPT, 'summary', self.rel(bank_dir), self.rel(outdir), '--name', name,
+               '--overwrite']
+        try:
+            self.run('summary', cmd, cwd=self.projdir)
+        except StepFailed as err:
+            self.set_state('summary', 'warning', finished=time.time(), error=str(err),
+                           summary='the summary could not be made (it can be made again with a structural analysis)')
+            return None
+        log = tail(os.path.join(self.logdir, 'summary.log'), 100000)
+        domains = os.path.join(outdir, name + '_domains.csv')
+        if SUMMARY_API_ERROR in log:
+            self.set_state('summary', 'warning', finished=time.time(),
+                           summary='the RCSB PDB Data API answered with errors, so some structures have no metadata '
+                                   '(it can be made again with a structural analysis)')
+        else:
+            self.set_state('summary', 'done', finished=time.time())
+        return domains if os.path.isfile(domains) else None
+
+
+class Pipeline(StepRunner):
+    def __init__(self, keyword, projdir, seqfile, input_file=None, reference_json=None,
+                 threshold=DEFAULT_THRESHOLD, csm=False, max_models=None, exclude=None,
+                 update_seqfile=False, seqres_max_age_days=None, start_step=None, max_entries=None):
+        StepRunner.__init__(self, projdir)
+        self.keyword = keyword
+        self.max_entries = max_entries  # None: no limit on the number of PDB entries to download
+        self.exclude = list(exclude or [])  # names given by the user (see match_structures)
+        self.excluded_files = []  # the files of clean_bank they matched
+        self.csm = csm
+        self.max_models = max_models
+        self.seqfile = os.path.abspath(seqfile)
+        self.input_file = os.path.abspath(input_file) if input_file else None
+        self.reference_json = os.path.abspath(reference_json) if reference_json else None
+        self.threshold = threshold
+        self.update_seqfile = update_seqfile
+        self.seqres_max_age_days = seqres_max_age_days
+        self.start_step = start_step  # None: from Step 1; else one of RERUN_STEPS
 
     # -- the steps ----------------------------------------------------------------------
     def download(self):
@@ -261,6 +314,12 @@ class Pipeline:
         if not glob.glob(os.path.join(self.projdir, 'standard_ResidueID_bank', '*.cif')):
             raise StepFailed('Step 5 wrote no CIF file; see logs/residueid.log:\n'
                              + tail(os.path.join(self.logdir, 'residueid.log')))
+        write_bank_chains(os.path.join(self.projdir, 'standard_ResidueID_bank'),
+                          os.path.join(self.logdir, 'bank_chains.json'))
+
+    def summary(self):
+        """The dataset summary of the final bank; never fails the run (see summary_step)."""
+        self.summary_step(os.path.join(self.projdir, 'standard_ResidueID_bank'), slug(self.keyword))
 
     def reuse(self, key):
         """A step before start_step: its output is already in projdir."""
@@ -293,7 +352,7 @@ class Pipeline:
         self.write_status()
         functions = {'download': self.download, 'exclude': self.exclude_structures, 'molid': self.molid,
                      'chainid': self.chainid, 'residueid': self.residueid}
-        keys = [k for k, _ in STEPS if k != 'zip']
+        keys = [k for k, _ in STEPS if k not in ('summary', 'zip')]
         first = keys.index(self.start_step) if self.start_step else 0
         try:
             for i, key in enumerate(keys):
@@ -303,10 +362,93 @@ class Pipeline:
                     self.set_state('exclude', 'skipped')
                 else:
                     self.step(key, functions[key])
+            self.summary()
         except Exception as err:
             with open(os.path.join(self.logdir, 'error.txt'), 'w') as f:
                 f.write(str(err) + '\n')
             # The files written so far are still worth having
+            if zip_path:
+                self.step('zip', lambda: make_zip(self.projdir, zip_path))
+            raise
+        if zip_path:
+            self.step('zip', lambda: make_zip(self.projdir, zip_path))
+        else:
+            self.set_state('zip', 'skipped')
+
+
+class AnalysisRun(StepRunner):
+    """
+    A structural analysis of a finished run (an analysis job of the server): CIFcurator_analysis.py common of bank_dir
+    for chains, in projdir/analysis, coloured by the Domain column of labels (or of the summary made again with
+    redo_summary). The other options are those of the script. With reuse_points (the points/ folder of an earlier
+    analysis of the same structures, whose bank was points_bank), the points it read are reused, so the CIF files are
+    not read again.
+    """
+    step_list = ANALYSIS_STEPS
+
+    def __init__(self, projdir, bank_dir, chains, pca, name, exclude_file=None, rigid_cutoff=None, skip_rigid=False,
+                 eps=None, min_samples=None, n_pcs=None, redo_summary=False, labels=None, reuse_points=None,
+                 points_bank=None):
+        StepRunner.__init__(self, projdir)
+        self.bank_dir = os.path.abspath(bank_dir)
+        self.chains, self.pca, self.name = list(chains), pca, name
+        self.exclude_file = exclude_file and os.path.abspath(exclude_file)
+        self.rigid_cutoff, self.skip_rigid, self.eps = rigid_cutoff, skip_rigid, eps
+        self.min_samples, self.n_pcs, self.redo_summary = min_samples, n_pcs, redo_summary
+        self.labels = labels and os.path.abspath(labels)
+        self.reuse_points = reuse_points and os.path.abspath(reuse_points)
+        self.points_bank = points_bank and os.path.abspath(points_bank)
+
+    def link_points(self):
+        """Hard links of the points of an earlier analysis, named for this bank (see analysiscommonutils)."""
+        from CIFcurator.analysiscommonutils import points_bank_tag
+        old, new = points_bank_tag(self.points_bank), points_bank_tag(self.bank_dir)
+        target = os.path.join(self.projdir, 'analysis', 'points')
+        os.makedirs(target, exist_ok=True)
+        n = 0
+        for name in sorted(os.listdir(self.reuse_points)):
+            parts = name.rsplit('.', 5)  # <file stem>.<bank tag>.<chains tag>.<format>.points.tsv
+            if len(parts) == 6 and parts[1] == old and parts[4:] == ['points', 'tsv']:
+                link_tree(os.path.join(self.reuse_points, name), os.path.join(target, '.'.join([parts[0], new] + parts[2:])))
+                n += 1
+        return n
+
+    def common(self):
+        cmd = [sys.executable, ANALYSIS_SCRIPT, 'common', self.rel(self.bank_dir), 'analysis', '--pca', self.pca,
+               '--chains', ','.join(self.chains)]
+        if self.exclude_file:
+            cmd += ['--exclude', self.rel(self.exclude_file)]
+        for option, value in (('--rigid-cutoff', self.rigid_cutoff), ('--eps', self.eps),
+                              ('--min-samples', self.min_samples), ('--n-pcs', self.n_pcs)):
+            if value is not None:
+                cmd += [option, str(value)]
+        if self.skip_rigid:
+            cmd.append('--skip-rigid')
+        if self.labels:
+            cmd += ['--labels', self.rel(self.labels), '--color-by', 'Domain']
+        self.run('common', cmd, cwd=self.projdir)
+
+    def run_all(self, zip_path=None):
+        os.makedirs(self.logdir, exist_ok=True)
+        with open(os.path.join(self.logdir, 'parameters.json'), 'w') as f:
+            json.dump({'chains': self.chains, 'pca': self.pca, 'rigid_cutoff': self.rigid_cutoff,
+                       'skip_rigid': self.skip_rigid, 'eps': self.eps, 'min_samples': self.min_samples,
+                       'n_pcs': self.n_pcs, 'redo_summary': self.redo_summary,
+                       'exclude_file': self.exclude_file and self.rel(self.exclude_file),
+                       'cifcurator_commit': git_commit()}, f, indent=2)
+        self.write_status()
+        try:
+            if self.redo_summary:
+                self.labels = self.summary_step(self.bank_dir, self.name) or self.labels
+            else:
+                self.set_state('summary', 'skipped')
+            if self.reuse_points and os.path.isdir(self.reuse_points) and self.points_bank:
+                n = self.link_points()
+                self.status['common']['summary'] = 'the points of {0} structures read by the earlier analysis are reused'.format(n) if n else None
+            self.step('common', self.common)
+        except Exception as err:
+            with open(os.path.join(self.logdir, 'error.txt'), 'w') as f:
+                f.write(str(err) + '\n')
             if zip_path:
                 self.step('zip', lambda: make_zip(self.projdir, zip_path))
             raise
@@ -471,6 +613,60 @@ def run_molid(source_dir, target_dir, projdir, seqfile, input_file=None, exclude
 
 
 # -- helpers --------------------------------------------------------------------------------
+def slug(text):
+    """text with only letters, digits and _ (at most 40 characters), for file names."""
+    return re.sub(r'[^A-Za-z0-9]+', '_', text).strip('_')[:40] or 'job'
+
+
+CIF_TOKEN_RE = re.compile(r"'(?:[^']|'(?=\S))*'|\"[^\"]*\"|\S+")
+
+
+def polymer_chains(cif_file):
+    """
+    The chain IDs (auth_asym_id) of the polymer residues (label_seq_id not '.') of the first model of an mmCIF file,
+    read from its _atom_site loop (no CIF library: this is quick also for large banks).
+    """
+    cols, chains, first_model = [], set(), None
+    with open(cif_file, errors='replace') as f:
+        for line in f:
+            if not cols:
+                if line.startswith('_atom_site.'):
+                    cols.append(line.split()[0][len('_atom_site.'):])
+                continue
+            if line.startswith('_atom_site.'):
+                cols.append(line.split()[0][len('_atom_site.'):])
+                continue
+            if line.startswith(('#', 'loop_', '_', 'data_')):
+                break
+            if 'auth_asym_id' not in cols:
+                break
+            tokens = CIF_TOKEN_RE.findall(line)
+            if len(tokens) != len(cols):
+                continue
+            row = dict(zip(cols, tokens))
+            model = row.get('pdbx_PDB_model_num')
+            if first_model is None:
+                first_model = model
+            if model == first_model and row.get('label_seq_id', '1') not in ('.', '?'):
+                chains.add(row['auth_asym_id'])
+    return chains
+
+
+def write_bank_chains(bank_dir, path):
+    """
+    {"structures": number of CIF files, "chains": {chain ID: number of structures with it}} of the polymer chains of
+    the bank (see polymer_chains), written to path. The server checks the chains of an analysis against it.
+    """
+    files = sorted(glob.glob(os.path.join(bank_dir, '*.cif')))
+    counts = {}
+    for cif in files:
+        for chain in polymer_chains(cif):
+            counts[chain] = counts.get(chain, 0) + 1
+    with open(path + '.tmp', 'w') as f:
+        json.dump({'structures': len(files), 'chains': dict(sorted(counts.items()))}, f, indent=1)
+    os.replace(path + '.tmp', path)
+
+
 def link_tree(source, target):
     """Hard links of the file or directory source at target (a copy where hard links are not possible)."""
     if os.path.isfile(source):
@@ -644,6 +840,30 @@ def main(argv=None):
             with open(a.exclude_file) as f:
                 exclude = read_name_list(f.read())
         run_molid(a.source_dir, a.target_dir, a.projdir, a.seqfile, a.input_file, exclude)
+        return 0
+
+    if argv and argv[0] == '_analysis':
+        p = argparse.ArgumentParser(prog='pipeline.py _analysis', description=AnalysisRun.__doc__)
+        p.add_argument('bank_dir'); p.add_argument('--projdir', required=True)
+        p.add_argument('--chains', required=True, help='Chain IDs, separated by commas')
+        p.add_argument('--pca', choices=['superpose', 'distance'], required=True)
+        p.add_argument('--name', required=True, help='Name of the summary files')
+        p.add_argument('--exclude-file'); p.add_argument('--labels')
+        p.add_argument('--rigid-cutoff', type=float); p.add_argument('--skip-rigid', action='store_true')
+        p.add_argument('--eps', type=float); p.add_argument('--min-samples', type=int); p.add_argument('--n-pcs', type=int)
+        p.add_argument('--redo-summary', action='store_true')
+        p.add_argument('--reuse-points', metavar='DIR'); p.add_argument('--points-bank', metavar='DIR')
+        p.add_argument('--zip')
+        a = p.parse_args(argv[1:])
+        run = AnalysisRun(a.projdir, a.bank_dir, [c for c in a.chains.split(',') if c], a.pca, a.name, a.exclude_file,
+                          a.rigid_cutoff, a.skip_rigid, a.eps, a.min_samples, a.n_pcs, a.redo_summary, a.labels,
+                          a.reuse_points, a.points_bank)
+        try:
+            run.run_all(zip_path=a.zip)
+        except Exception as err:
+            print(err, file=sys.stderr)
+            return 1
+        print('Done. Results in {0}'.format(run.projdir))
         return 0
 
     if argv and argv[0] == '_count':
