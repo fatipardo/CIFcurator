@@ -600,6 +600,28 @@ class TestQueryRCSB(TempDirTestCase):
             self.assertEqual(json.load(f), {'1AG1': {'rcsb_id': '1AG1'}, '9ZZZ': None})
 
 
+class TestReport(TempDirTestCase):
+    def test_wide_figure_kept_at_300_dpi(self):
+        # DEC2026: a figure that is not A4 (e.g. PCA coloured by Domain) is drawn on the page as a 300 dpi image;
+        # imshow must not resample it to the page dpi (~100), which made those pages blurry
+        import re
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        from CIFcurator import analysisreportutils
+        path = os.path.join(self.tmp, 'report.pdf')
+        rep = analysisreportutils.Report(path, 'test')
+        fig = plt.figure(figsize=(18, 4.5))
+        fig.add_subplot(111).plot([0, 1], [0, 1])
+        rep.figure(fig)
+        rep.close()
+        with open(path, 'rb') as fh:
+            widths = [int(w) for w in re.findall(rb'/Width (\d+)', fh.read())]
+        scale = min(0.86 * analysisreportutils.PAGE[0] / 18, 0.89 * analysisreportutils.PAGE[1] / 4.5)
+        self.assertEqual(len(widths), 1)
+        self.assertGreaterEqual(widths[0], int(18 * scale * 300) - 2)
+
+
 class TestAnalysisScript(TempDirTestCase):
     """CIFcurator_analysis.py run as users run it, on a synthetic bank (and a cached API answer for summary)."""
 

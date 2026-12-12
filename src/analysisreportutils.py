@@ -143,7 +143,8 @@ class Report(object):
         page = self._new_page(heading or '')
         fw, fh = w * scale / PAGE[0], h * scale / PAGE[1]
         ax = page.add_axes([0.07 + (0.86 - fw) / 2, top - fh, fw, fh])
-        ax.imshow(img, interpolation='antialiased')
+        # DEC2026: 'none' keeps the 300 dpi PNG as it is; any other interpolation resamples it to the page dpi (~100)
+        ax.imshow(img, interpolation='none')
         ax.axis('off')
         self.pdf.savefig(page)
         plt.close(page)
