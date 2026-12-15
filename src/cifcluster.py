@@ -656,7 +656,7 @@ def cluster_results_to_csv(clusteringStorage):
                                 "Sequence_Frequency": col4,
                                 "Unique_Entities": col5,
                                 "Unique_Sequences": col6,
-                               "Entity_to_sequence": col7})
+                               "Entity_to_Sequence": col7})
 
     cluster_df.to_csv(f"{clusteringStorage}/cluster_info(80).csv", index=False)
 
