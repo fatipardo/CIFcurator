@@ -21,34 +21,34 @@ We have created a command-line script for each step, and Jupyter Notebooks that 
 
 ### [Step 1. Download and clean structures from the RCSB PDB](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step1.DownloadAndCleanStructures.ipynb)
 
-Run `CIFcurator_Download.py` in the terminal to download all structures that match the name and sequence of your molecule of interest, and clean them. Use quotes when the keyword has more than one word:
+Run `CIFcurator_Download.py` in the terminal to download all structures that match the name and sequence of your molecule of interest, and standardizes the metadata to make the files lighter. Use quotes when the keyword has more than one word:
 
 > CIFcurator_Download.py "triosephosphate isomerase" --projdir ./TIM --csm False
 
 The structures are downloaded to `raw_bank`, one CIF file per biological assembly. Optionally (`--csm True`), the script also downloads the computed structure models (CSMs) that match the name, from AlphaFold DB; `--max-models` sets how many models to include. Run `CIFcurator_Download.py -h` to see all the options.
 
-The script then cleans the structures and saves them in `clean_bank`, one CIF file per biological assembly. It reduces the number of data blocks included in the CIF file, keeping those that the coordinates refer to, so that the files stay consistent with the mmCIF dictionary. Each file declares the dictionary it follows (PDBx/mmCIF `mmcif_pdbx.dic`, version 5.418) in its `_audit_conform` category.
+The script then standardizes the metadata of the structures and saves them in `clean_bank`, one CIF file per biological assembly. It reduces the number of data blocks included in the CIF file, keeping those that the coordinates refer to, so that the files stay consistent with the mmCIF dictionary. Each file declares the dictionary it follows (PDBx/mmCIF `mmcif_pdbx.dic`, version 5.418) in its `_audit_conform` category.
 
-The notebook explains each part of the script, and runs it for the tutorial. (This step used to be two steps run from notebooks, 'Step 1. Download structural ensemble from RCSB PDB' and 'Step 2. Clean Structures and Create one CIF file per biological assembly'; they are now one.)
+The notebook explains each part of the script, and runs it for the tutorial.
 
 > **Note:** This notebook sometimes does not display on the Github website, download and open in your browser.   
 
 ### [Step 2. Assign MOLID to the entities found in the CIF files](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step2.AssignMolIDToEntitiesFoundInCIFfiles.ipynb)
 
-The script clusters the structures generated in Step 1 and uses the clustering results to generate an editable text-file template mapping all entity names identified across your ensemble to their newly assigned chain labels. This template allows you to review and modify the chain assignments according to your preferences. Additionally, this step provides an overview of all entities identified across your ensemble, allowing you to detect any unexpected structures or entities that may not belong. An example of this is provided in this notebook.
+The script clusters the structures generated in Step 1 and uses the clustering results to generate a text-file template mapping all entity names identified across your ensemble to their newly assigned chain labels. This template allows you to review and modify the chain assignments according to your preferences. Additionally, this step provides an overview of all entities identified across your ensemble, allowing you to detect any unexpected structures or entities that may not belong to the ensemble. An example of this is provided in this notebook.
 
 [Step 2 Behind-The-Scenes](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step2.BehindTheScenes.ipynb). 
-In this notebook we go in-depth over the clustering and chain naming mechanics behind this step, how the generated files and input templates are structured, and how edge cases (such as polymeric concatenations, chain differences, and conflicting entity classifications) are flagged and handled.
+In this notebook we go in-depth over the clustering and chain naming process behind this step. We explain how the generated files and input templates are structured, and how edge cases (such as polymeric concatenations, chain differences, and conflicting entity classifications) are flagged and handled.
 
 ### [Step 3.1. Chain ID standardization](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.1.ChainIDStandardization.ipynb)
 
 Step 2 allows us to name each entity with whatever name we want. Step 3 makes sure that the chains that are the same (we do sequence alignment to determine similarity) in different CIF files, have a consistent name. Sometimes entities/chains are mislabeled in deposited structures, this step is recommended to identify any such cases. This step can also be used to identify any possible outliers, by seeing how all chains score compared to our reference. 
 
-We divide the tutorial for this step in two parts. The second part shows how to generate the reference sequences, as well as showing how to load them when running the script. Doing this could also help speed up this step, as it allows to run the script in parallel in batches. This is particularly important when working with large datasets, or with molecules with many chains. 
+We divide the tutorial for this step in two parts. The second part shows how to generate the reference sequences, as well as showing how to load the reference sequence file when re-running the script.
 
 ### [Step 3.2. Chain ID standardization: generate reference sequences and how to load them](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.2.ChainIDStandardization.ipynb)
 
-In this tutorial, we show how the reference sequence is selected by our script, and show how the user can modify it. It also shows how to load the reference sequences, creating the opportunity for running this step in parallel, in batches, speeding up the whole process. 
+In this tutorial, we show how the reference sequence is selected by our script, and show how the user can modify it.
 
 ### [Step 4. Residue ID standardization](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step4.ResidueIDStandardization.ipynb)
 
@@ -68,7 +68,7 @@ Run `CIFcurator_analysis.py` in the terminal. It runs without asking for input a
 
 > CIFcurator_analysis.py summary ./TIM/raw_bank ./TIM/SUMMARY
 
-- `common`: structural analysis of the residue bank of Step 5, with one point per residue (CA, C1'). It finds the rigid core and the rigid bodies of the ensemble, and runs a PCA of the structures, either after superposition (`--pca superpose`) or of all pairwise distances (`--pca distance`, better for proteins with several rigid bodies, such as Cas9). The structures are clustered with DBSCAN, and the PCA plots are coloured by cluster and by origin (PDB or AlphaFold).
+- `common`: structural analysis of the residue bank of Step 4, with one point per residue (CA, C1'). It finds the rigid core and the rigid bodies of the ensemble, and runs a PCA of the structures, either after superposition (`--pca superpose`) or of all pairwise distances (`--pca distance`, better for proteins with several rigid bodies, such as Cas9). The structures are clustered with DBSCAN, and the PCA plots are coloured by cluster and by origin (PDB or AlphaFold).
 
 > CIFcurator_analysis.py common ./TIM/resid_bank ./TIM/ANALYSIS --pca superpose
 
@@ -79,6 +79,7 @@ We have developed and launched a server that provides users with a guided user i
 receive an automated notification once their job has finished running.
 
 For users who wish for more control over the curation process, we have an `Advanced Options` tab. This tab allows users to specify which structures to exclude from curation, upload additional files, and select a specific step at which to begin the pipeline.
+
 
 ## Installation
 
