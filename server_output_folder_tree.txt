@@ -1,0 +1,83 @@
+
+```
+
+📁 Project_Folder/
+│   # Main project folder for CIFcurator pipeline
+│
+├── input_file.txt
+│   # Generated during Step 2, this file contains a template mapping entity names to their corresponding Chain assignments.
+│
+├── updated_input_file.txt
+│   # The input_file.txt generated during Step 2 needs to be checked for potential unwanted concatenations between polymeric chains (protein/RNA/DNA). THIS IS THE FILE THAT MUST BE USED IF USERS WANT TO EDIT CHAIN NAMES.
+│
+├── polymer_nonpolymer_collisions.txt (CONDITIONAL)
+│   # Generated during Step 2, this file logs any concatenations between polymeric (protein/RNA/DNA) and non-polymeric (water/ions) chains that the user chooses to keep.
+│
+├── per_file_entity_chain_differences.txt (CONDITIONAL)
+│   # Generated during Step 2, this file logs instances of chain assignments for the same entity name differing between structures.
+│
+├── conflicting_entity_types.txt (CONDITIONAL)
+│   # Generated during Step 2, if an entity name is classified as both a polymer (protein/RNA/DNA) and a non-polymer (water/ions) across different structures, we reassign its non-polymer (water/ions) chains in affected structures and log the affected structures and conflicting entities here.
+│
+├── OldChainID_NewChainID_numbered_MolID_Files_Map.csv
+│   # Generated during Step 2, this file maps each updated structure to its original chain assignments and newly assigned chain labels.
+│
+├── seqres.txt
+│   # Generated during Step 1, this file contains FASTA formatted entries found in the PDB related to the keyword inputted by the user.
+│
+├── 📁 raw_bank/
+│   # Generated during Step 1, this folder contains the downloaded biological assemblies
+│   # and, optionally, computed structure models (CSMs) matching the specified keyword.
+│
+├── 📁 clean_bank/
+│   # Generated during Step 1, this folder contains the standardized biological assemblies and, optionally, the CSMs matching the specified keyword.
+│
+├── 📁 standard_MolID_bank/
+│   # Generated during Step 2, this folder contains the structures with the re-assigned chains for all entity names in the ensemble, based on the updated_input_file.txt.
+│
+├── 📁 standard_ChainID_bank/
+│   # Generated during Step 3, this folder contains structures with standardized chain assignments. The structures in this folder had every chain aligned against reference sequences so the same molecule has the same chain ID in every file. This also catches mislabeled chains in deposited entries and flags outliers. 
+│
+├── 📁 standard_ResidueID_bank/
+│   # The structures in this folder have had their residues renumbered, so the same position has the same number in every structure, PDB entries and AlphaFold models alike.
+│
+└── 📁 clustering_storage/
+    # Generated during Step 2, this folder stores all clustering-related outputs.
+    │
+    ├── sub_seqres.txt
+    │   # This file contains filtered FASTA formatted entries from seqres.txt that correspond to the CIF structures in clean_bank
+    │
+    ├── 📁 PROTEIN_clustering_storage/
+    │   # This folder holds the clustering results for protein sequences.
+    │   │
+    │   ├── PROTEIN_seqres.txt
+    │   │   # This file has the filtered sequence subset containing only entries from sub_seqres.txt that correspond to protein chains.
+    │   │
+    │   ├── clusters.tsv
+    │   │   # A .tsv file outputted by MMseqs2 after clustering which contains information about the clusters, such as the representatives and members.
+    │   │
+    │   ├── 📁 cluster_files/
+    │   │   # Contains the per-cluster FASTA files created from the clustering output.
+    │   │   ├── ClusterNumber_ClusterRepresentative_cluster.txt
+    │   │   # Each file follows the naming pattern: ClusterNumber_ClusterRepresentative_cluster.txt, ClusterNumber — Identifier for the cluster, ClusterRepresentative — Representative structure and chain ID for that. cluster.]
+    │   │
+    │   ├── unique_label_names.txt
+    │   │   # Summarizes entity name counts across the generated cluster FASTA files, including each unique entity name, the most frequent entity name, and the total entity count across all clusters.
+    │   │
+    │   └── cluster_info(80).csv
+    │       # A summary table compiling sequence and entity statistics for each cluster FASTA file in cluster_files/.
+    │
+    └── 📁 RNA_DNA_clustering_storage/
+        # This folder holds the clustering results for RNA/DNA sequences (The descriptions for all files in this folder are the same as the ones in PROTEIN_clustering_storage).
+        │
+        ├── RNA_DNA_seqres.txt
+        │
+        ├── clusters.tsv
+        │
+        ├── 📁 cluster_files/
+        │   ├── ClusterNumber_ClusterRepresentative_cluster.txt
+        │
+        ├── unique_label_names.txt
+        │
+        └── cluster_info(80).csv
+```
