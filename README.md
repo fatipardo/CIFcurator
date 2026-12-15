@@ -75,11 +75,9 @@ Run `CIFcurator_analysis.py` in the terminal. It runs without asking for input a
 ## Other tools
 
   [CIFcurator Server](https://2-29-176-230.sslip.io/).
-We have developed and launched a server that provides users with a guided user interface (GUI). Users can enter a keyword and click the `Run curation` button to initiate the curation pipeline. They can also provide their email address to 
-receive an automated notification once their job has finished running.
+We have developed and launched a server that provides users with a graphic user interface (GUI). Users enter a keyword and click the `Run curation` button to initiate the curation pipeline. Each job gets an identification number that users can use to track the job progress. Users can also provide their email address to receive an automated notification once their job has finished running.
 
-For users who wish for more control over the curation process, we have an `Advanced Options` tab. This tab allows users to specify which structures to exclude from curation, upload additional files, and select a specific step at which to begin the pipeline.
-
+For users who wish for more control over the curation process, we have an `Advanced Options` tab.
 
 ## Installation
 
