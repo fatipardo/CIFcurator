@@ -79,6 +79,9 @@ We have developed and launched a server that provides users with a graphic user 
 
 For users who wish for more control over the curation process, we have an `Advanced Options` tab.
 
+[Structure Visualizer](https://github.com/fatipardo/CIFcurator/tree/master/Build-GUI)
+We provide HOW_TO.txt that shows how to use the python script `build_html.py` to generates a website that displays the structures in the dataset. This visualizer allows users to filter structures by organism of origin, year of deposition, resolution and method used to solve the structure.
+
 ## Installation
 
 We recommend installing CIFcurator inside a virtual environment. We provide an `environment.yml` with the libraries you will need. 
