@@ -33,38 +33,32 @@ The notebook explains each part of the script, and runs it for the tutorial. (Th
 
 > **Note:** This notebook sometimes does not display on the Github website, download and open in your browser.   
 
-### [Step 3.1. Assign MOLID to the entities found in the CIF files, version 1](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.1.AssignMolIDToEntitiesFoundInCIFfiles1.ipynb)
+### [Step 2. Assign MOLID to the entities found in the CIF files](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step2.AssignMolIDToEntitiesFoundInCIFfiles.ipynb)
 
-The script goes over all the CIF files and collects all entities. The user can decide what Mol ID to assign them. In this example, we show the case in which we give a different ID to each entity found.
-This step is also important because it lists all the entities that were found in your ensemble, so it allows you to identify if there is a structure that doesn't belong. We show an example of this in this notebook.
+The script clusters the structures generated in Step 1 and uses the clustering results to generate an editable text-file template mapping all entity names identified across your ensemble to their newly assigned chain labels. This template allows you to review and modify the chain assignments according to your preferences. Additionally, this step provides an overview of all entities identified across your ensemble, allowing you to detect any unexpected structures or entities that may not belong. An example of this is provided in this notebook.
 
-### [Step 3.2. Assign MOLID to the entities found in the CIF files, version 2](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.2.AssignMolIDToEntitiesFoundInCIFfiles2.ipynb)
+[Step 2 Behind-The-Scenes](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step2.BehindTheScenes.ipynb). 
+In this notebook we go in-depth over the clustering and chain naming mechanics behind this step, how the generated files and input templates are structured, and how edge cases (such as polymeric concatenations, chain differences, and conflicting entity classifications) are flagged and handled.
 
-Same as Step 3.1, but in our example, we give the same MOL ID to different entities. You may want to do this for example, if you want to give the same MOL ID to all ligands, or water molecules. Doing this will trigger a concatenation menu, which we show how to use.
+### [Step 3.1. Chain ID standardization](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.1.ChainIDStandardization.ipynb)
 
-### [Step 3.3. Assign MOLID to the entities found in the CIF files, version 3](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.3AssignMolIDToEntitiesFoundInCIFfiles3.ipynb)
-
-In this notebook we show how to perform concatenations and conversions by using a conversion file (useful when a structure contains many entities). 
-We also show an option that allows users to keep a record of the changes introduced in this step (track old chain names, new chain names, entity names and file names).
-
-### [Step 4.1. Chain ID standardization](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step4.1.ChainIDStandardization.ipynb)
-
-Step 4 allows us to name each entity with whatever name we want. Step 4 makes sure that the chains that are the same (we do sequence alignment to determine similarity) in different CIF files, have a consistent name. Sometimes entities/chains are mislabeled in deposited structures, this step is recommended to identify any such cases. This step can also be used to identify any possible outliers, by seeing how all chains score compared to our reference. 
+Step 2 allows us to name each entity with whatever name we want. Step 3 makes sure that the chains that are the same (we do sequence alignment to determine similarity) in different CIF files, have a consistent name. Sometimes entities/chains are mislabeled in deposited structures, this step is recommended to identify any such cases. This step can also be used to identify any possible outliers, by seeing how all chains score compared to our reference. 
 
 We divide the tutorial for this step in two parts. The second part shows how to generate the reference sequences, as well as showing how to load them when running the script. Doing this could also help speed up this step, as it allows to run the script in parallel in batches. This is particularly important when working with large datasets, or with molecules with many chains. 
 
-### [Step 4.2. Chain ID standardization: generate reference sequences and how to load them](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step4.2.ChainIDStandardization.ipynb)
+### [Step 3.2. Chain ID standardization: generate reference sequences and how to load them](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step3.2.ChainIDStandardization.ipynb)
 
 In this tutorial, we show how the reference sequence is selected by our script, and show how the user can modify it. It also shows how to load the reference sequences, creating the opportunity for running this step in parallel, in batches, speeding up the whole process. 
 
-### [Step 5. Residue ID standardization](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step5.ResidueIDStandardization.ipynb)
+### [Step 4. Residue ID standardization](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Step4.ResidueIDStandardization.ipynb)
 
-Following step 4, now that we have consistent chain (entity) naming among all structures in the ensemble, we want to make sure that the numbering is also consistent (that the same residue position has the same number in all structures).
+Following step 3, now that we have consistent chain (entity) naming among all structures in the ensemble, we want to make sure that the numbering is also consistent (that the same residue position has the same number in all structures).
 
-This is also the last step! You have a curated dataset!
+You now have a curated dataset!
 
 
-> **Note:** There are more advanced curation steps and analysis that we will cover in future releases.
+### [Step 5. Dataset Summary](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Analysis.SummaryPDBDataset.ipynb)
+This notebook can be run after doing step 1. It creates plots that summarize important information from your dataset such as organism of origin, resolution, year, and method used to solve the structure. The notebook also creates a pandas dataframe so users can create their own personalized plots.
 
 ### Analysis of the curated dataset
 
@@ -80,10 +74,11 @@ Run `CIFcurator_analysis.py` in the terminal. It runs without asking for input a
 
 ## Other tools
 
-[Check project mini tutorial](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/CheckProject_CheckCreateDelete.ipynb). This mini tutorial can be run after doing step 1. `Check_project` checks if a directory has been created, if not it creates the directory and an info.txt file with the creation date. 
+  [CIFcurator Server](https://2-29-176-230.sslip.io/).
+We have developed and launched a server that provides users with a guided user interface (GUI). Users can enter a keyword and click the `Run curation` button to initiate the curation pipeline. They can also provide their email address to 
+receive an automated notification once their job has finished running.
 
-[Dataset Summary](https://github.com/fatipardo/CIFcurator/blob/master/Notebooks/Analysis.SummaryPDBDataset.ipynb).
-This notebook can be run after doing step 1. It creates plots that summarize important information from your dataset such as organism of origin, resolution, year, and method used to solve the structure. The notebook also creates a pandas dataframe so users can create their own personalized plots.
+For users who wish for more control over the curation process, we have an `Advanced Options` tab. This tab allows users to specify which structures to exclude from curation, upload additional files, and select a specific step at which to begin the pipeline.
 
 ## Installation
 
