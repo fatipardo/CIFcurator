@@ -832,8 +832,9 @@ class JobStore:
             job['can_analyze'] = False
         else:
             job['files'] = [name for name in EDITABLE_FILES if self.editable_file(job_id, name)]
-            if 'updated_input_file.txt' in job['files']:
-                job['files'].remove('input_file.txt')  # the updated one is the input file to use from now on
+            if ('updated_input_file.txt' in job['files']
+                    and not os.path.isfile(self.path(job_id, 'project', 'per_file_entity_chain_differences.txt'))):
+                job['files'].remove('input_file.txt')
             job['can_rerun'] = ended and states.get('download') in ('done', 'reused') and not expired
             job['can_analyze'] = job['state'] == 'done' and states.get('residueid') in ('done', 'reused') and not expired
             job['summary_ok'] = states.get('summary') == 'done'
