@@ -681,6 +681,19 @@ class TestRerunHTTP(ServerTestCase):
         code, _, body = self.get('/api/jobs/{0}/file/StandardSequences.json'.format(job['number']))
         self.assertEqual((code, body), (200, b'{"A": "MK"}\n'))
 
+    def test_updated_input_file_replaces_input_file(self):
+        # Step 3 writes updated_input_file.txt only when it renamed polymer chains: then it is the file to edit
+        self.start()
+        job = self.run_job(self.submit('fail'))
+        self.assertNotIn('updated_input_file.txt', self.store.status(job['id'])['files'])
+        with open(self.store.path(job['id'], 'project', 'updated_input_file.txt'), 'w') as f:
+            f.write('PROTEIN:A,Ab\n')
+        files = self.store.status(job['id'])['files']
+        self.assertIn('updated_input_file.txt', files)
+        self.assertNotIn('input_file.txt', files)
+        code, _, body = self.get('/api/jobs/{0}/file/updated_input_file.txt'.format(job['number']))
+        self.assertEqual((code, body), (200, b'PROTEIN:A,Ab\n'))
+
     def test_page(self):
         self.start()
         page = self.get('/')[2].decode()

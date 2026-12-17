@@ -71,12 +71,13 @@ python server/cifcurator_server.py --public-url https://cifcurator.example.org \
 | --- | --- | --- |
 | 1 | `CIFcurator_Download.py`: download the structures that match the keyword (`raw_bank/`), clean them (`clean_bank/`) | plain-text keyword; computed models (AlphaFold DB) only if you tick **Include computed structure models** (optionally at most N of them). A computed model has one protein chain only |
 | (after 1) | Leave out structures (`excluded_structures.txt`) | only if you list **structures to leave out**: they are not given to Steps 3-5 but stay in `clean_bank/`. Without a list, every structure is curated |
-| 3 | MolID: cluster the chains with MMseqs2 (`clustering_storage/`), name the chains (`standard_MolID_bank/`) | your **input file** if you upload one, otherwise the one generated from the clusters (`input_file.txt`, menu option 4). All concatenations are accepted |
+| 3 | MolID: cluster the chains with MMseqs2 (`clustering_storage/`), name the chains (`standard_MolID_bank/`) | your **input file** if you upload one, otherwise the one generated from the clusters (`input_file.txt`, menu option 4). All concatenations are accepted; if polymer chains had to be renamed, the chain names used are in `updated_input_file.txt` |
 | 4 | `CIFcurator_ChainStandardization.py` (`standard_ChainID_bank/`) | your **reference sequences** JSON if you upload one, otherwise the consensus of all the structures (menu option 2 -> 4). Saved as `StandardSequences.json` |
 | 5 | `CIFcurator_ResidueStandardization.py` (`standard_ResidueID_bank/`, `OldResID_NewResID_Map.csv`) | occupancy threshold **80** unless you change it; MUSCLE files in `residue_alignments/` (one per chain; `A_b.fasta` = chain Ab, so chains AB and Ab do not clash on macOS). The polymer chains of the bank are counted in `logs/bank_chains.json` |
 | Summary | `CIFcurator_analysis.py summary` of `standard_ResidueID_bank/` (`summary/`: report, metadata and domains tables) | nothing to choose. It asks the RCSB PDB Data API for the organisms, resolutions and years. If it cannot be made (the API cannot be reached, or answers with errors), the step shows **warning** and the job still succeeds: a structural analysis can make it again |
 
-The zip file has the project directory: every `*_bank/` folder above, `input_file.txt`,
+The zip file has the project directory: every `*_bank/` folder above, `input_file.txt` (and
+`updated_input_file.txt` when Step 3 renamed polymer chains),
 `clustering_storage/`, `StandardSequences.json`, the track-changes CSV files, and `logs/` (the output of every
 step, `parameters.json` with the keyword, threshold and CIFcurator commit, and `error.txt` if a step
 failed). If a step fails, a zip file with what was written so far can still be downloaded. The paths in these files
@@ -95,7 +96,7 @@ every structure is left out, the job fails.
 Downloads are slow, so a job that ended (finished, failed or cancelled, as long as Step 1 finished) can
 be changed and run again without downloading the structures again:
 
-1. On the job's page, download the files to edit (`input_file.txt`, `StandardSequences.json`,
+1. On the job's page, download the files to edit (`input_file.txt`, or `updated_input_file.txt` when Step 3 wrote one, `StandardSequences.json`,
    `excluded_structures.txt`; links under the steps, also for a failed job) and click **Change and rerun**.
    The form is filled in with the job's settings, and its job number is in **Advanced Options > Start
    from an earlier job** (you can also type a job number there).
@@ -131,8 +132,8 @@ own job number** on the final bank (`standard_ResidueID_bank/`, shared by hard l
 and with the same time limit as curations. It is **deleted when the curation is**, and the form warns when
 that is less than 24 hours away.
 
-- **Chains to analyse**: chain IDs as the curation named them (case sensitive; `input_file.txt` gives the
-  chain IDs of every entity). One chain at a time is recommended; chains given together are analysed as
+- **Chains to analyse**: chain IDs as the curation named them (case sensitive; `updated_input_file.txt`, or
+  `input_file.txt` if there is none, gives the chain IDs of every entity). One chain at a time is recommended; chains given together are analysed as
   one set. They are checked against the bank before the job starts (the message lists the chains present).
 - **Type of PCA**: `superpose` (coordinates after superposition on the rigid core, for proteins that move
   as one piece, e.g. TIM) or `distance` (distances between residues, for proteins with rigid parts that
@@ -191,7 +192,7 @@ python server/pipeline.py -h
 | `GET /api/jobs/<id>` | the job: `kind` (curation or analysis), `state` (queued, running, done, failed, cancelled), `steps`, `expires` (deletion time), `rerun` (start step, download time), `can_rerun`, `can_analyze` and `summary_ok`; for an analysis, its settings and `curation_number`. `<id>` = job number, any case, dashes optional |
 | `GET /api/jobs/<id>/log/<step>` | log of a step (download, exclude, molid, chainid, residueid, summary; common for an analysis) |
 | `GET /api/jobs/<id>/download` | the zip file |
-| `GET /api/jobs/<id>/file/<name>` | `input_file.txt`, `StandardSequences.json` (written by the job, else the one uploaded) or `excluded_structures.txt` of the job, to edit for a rerun (`files` in the job lists those it has) |
+| `GET /api/jobs/<id>/file/<name>` | `input_file.txt` (or `updated_input_file.txt` when Step 3 wrote one), `StandardSequences.json` (written by the job, else the one uploaded) or `excluded_structures.txt` of the job, to edit for a rerun (`files` in the job lists those it has) |
 | `POST /api/rerun-plan` (the form of `POST /api/jobs` with `parent`) | what the rerun would do, nothing is created: `start_step`, `allowed_steps`, `message`, `warning`, `expires`, or `error` |
 | `POST /api/analyses` (form: `source` = job number of a curation, or of an analysis to change and rerun; `chains`, `pca` (superpose or distance), optional `exclude`, `redo_summary=on`, `rigid_cutoff`, `skip_rigid=on`, `eps`, `min_samples`, `n_pcs`, `email`) | the new analysis job, or `{"error": ...}` with status 400 |
 | `POST /api/analysis-plan` (the same form) | what the analysis would analyse, nothing is created: `message`, `warning`, `summary_ok`, or `error` (e.g. a chain not in the bank) |
