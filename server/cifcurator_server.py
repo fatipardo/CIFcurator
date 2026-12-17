@@ -83,8 +83,11 @@ RERUN_INDEX = {key: i for i, key in enumerate(pipeline.RERUN_STEPS)}
 CHANGE_NAMES = {'exclude': 'the structures to leave out', 'molid': 'the input file for chain names',
                 'chainid': 'the reference sequences', 'residueid': 'the occupancy threshold'}
 # Files of a job that users may want to edit and upload again in a rerun (also when the job failed)
-# (the first file of the list that exists: the one a step wrote, else the one uploaded)
-EDITABLE_FILES = {'input_file.txt': ['project/input_file.txt', 'inputs/input_file.txt'],
+# (the first file of the list that exists: the one a step wrote, else the one uploaded).
+# Step 3 writes updated_input_file.txt only when it renamed polymer chains (concatenations): it then has the chain
+# names the bank uses, and it replaces input_file.txt as the file to edit (see status)
+EDITABLE_FILES = {'updated_input_file.txt': ['project/updated_input_file.txt'],
+                  'input_file.txt': ['project/input_file.txt', 'inputs/input_file.txt'],
                   'StandardSequences.json': ['project/standard_ChainID_bank/StandardSequences.json',
                                              'inputs/StandardSequences.json'],
                   'excluded_structures.txt': ['project/excluded_structures.txt']}
@@ -517,8 +520,8 @@ class JobStore:
             if unknown:
                 present = sorted(bank['chains'].items(), key=lambda kv: (-kv[1], kv[0]))
                 listed = ', '.join('{0} ({1} of {2} structures)'.format(c, n, bank['structures']) for c, n in present[:30])
-                return {'error': 'Chain{0} {1} {2} not in this bank (chain IDs are case sensitive: see input_file.txt in '
-                                 'the zip file of the curation). Chains in the bank: {3}{4}.'.format(
+                return {'error': 'Chain{0} {1} {2} not in this bank (chain IDs are case sensitive: see updated_input_file.txt, '
+                                 'or input_file.txt if there is none, in the zip file of the curation). Chains in the bank: {3}{4}.'.format(
                                      's' if len(unknown) > 1 else '', ', '.join(c if len(c) <= 20 else c[:20] + '...' for c in unknown), 'are' if len(unknown) > 1 else 'is',
                                      listed, ' ...' if len(present) > 30 else '')}
         plan = {'curation': curation_id, 'source_analysis': source_analysis, 'expires': curation.get('expires'),
@@ -829,6 +832,8 @@ class JobStore:
             job['can_analyze'] = False
         else:
             job['files'] = [name for name in EDITABLE_FILES if self.editable_file(job_id, name)]
+            if 'updated_input_file.txt' in job['files']:
+                job['files'].remove('input_file.txt')  # the updated one is the input file to use from now on
             job['can_rerun'] = ended and states.get('download') in ('done', 'reused') and not expired
             job['can_analyze'] = job['state'] == 'done' and states.get('residueid') in ('done', 'reused') and not expired
             job['summary_ok'] = states.get('summary') == 'done'
@@ -901,7 +906,7 @@ def clean_chains(value):
         seen.add(chain)
         chains.append(chain)
     if not chains:
-        raise InputError('Please give the chain to analyse, e.g. A (see input_file.txt in the zip file of the curation).')
+        raise InputError('Please give the chain to analyse, e.g. A (see updated_input_file.txt, or input_file.txt if there is none, in the zip file of the curation).')
     bad = [c for c in chains if not CHAIN_ID_RE.match(c)]
     if bad:
         raise InputError('Chain IDs contain only letters and digits: {0}'.format(

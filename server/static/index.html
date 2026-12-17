@@ -127,7 +127,7 @@
       <div class="file-row"><input type="file" id="input_file" name="input_file" accept=".txt,text/plain">
         <button type="button" class="secondary remove-file" data-for="input_file" aria-label="Remove the input file" hidden>Remove file</button></div>
      <p class="hint">One entity per line, <code>ENTITY NAME:chainID,chainID,...</code> (one chain ID per copy), e.g. <code>TRIOSEPHOSPHATE ISOMERASE:A,Ab</code>.
-        Without it, the chains are named from the MMseqs2 clusters, and the generated <code>input_file.txt</code> is in the zip file: download it, edit it and upload it here to change the names.</p>
+        Without it, the chains are named from the MMseqs2 clusters, and the generated <code>input_file.txt</code> is in the zip file: download it, edit it and upload it here to change the names. If Step 3 renamed polymer chains (concatenations), the zip file also has <code>updated_input_file.txt</code>: use that one instead.</p>
 
       <label for="reference_json">Reference sequences for chain checking step</label>
       <div class="file-row"><input type="file" id="reference_json" name="reference_json" accept=".json,application/json">
@@ -196,7 +196,7 @@
     <input type="hidden" name="source" id="analysis-source">
     <label for="chains">Chains to analyse</label>
     <input type="text" id="chains" name="chains" placeholder="e.g. A" maxlength="200" required autocomplete="off" spellcheck="false">
-    <p class="hint">Chain IDs as the curation named them (case sensitive): <code>input_file.txt</code> in the zip file of the curation gives the chain IDs of every entity.
+    <p class="hint">Chain IDs as the curation named them (case sensitive): <code>updated_input_file.txt</code> (or <code>input_file.txt</code> if there is none) in the zip file of the curation gives the chain IDs of every entity.
       <b>One chain at a time is recommended.</b> Chains given together (e.g. <code>A,B</code>) are analysed as one set.</p>
 
     <label>Type of PCA</label>
