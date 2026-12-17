@@ -7,8 +7,8 @@
 ├── input_file.txt
 │   # Generated during Step 2, this file contains a template mapping entity names to their corresponding Chain assignments.
 │
-├── updated_input_file.txt
-│   # The input_file.txt generated during Step 2 needs to be checked for potential unwanted concatenations between polymeric chains (protein/RNA/DNA). THIS IS THE FILE THAT MUST BE USED IF USERS WANT TO EDIT CHAIN NAMES.
+├── updated_input_file.txt (CONDITIONAL)
+│   # Generated during Step 2, if any polymeric (protein/RNA/DNA) concatenations are detected, we fix them by updating the chain assignments, then we write the full updated entity-to-chain mappings for all entities here.
 │
 ├── polymer_nonpolymer_collisions.txt (CONDITIONAL)
 │   # Generated during Step 2, this file logs any concatenations between polymeric (protein/RNA/DNA) and non-polymeric (water/ions) chains that the user chooses to keep.
