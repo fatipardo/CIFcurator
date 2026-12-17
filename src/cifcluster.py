@@ -992,13 +992,18 @@ def resolve_polymeric_chain_concatenations(master_molID_class_list, molIDConvers
         if any(chains != max_chains_per_entity[ent_name][:len(chains)] for _, chains in records)
     }
 
-    with open(f"{project_dir}/updated_input_file.txt", "w") as out_f:
-        for ent_name in sorted(max_chains_per_entity.keys()):
-            chains_str = ",".join(max_chains_per_entity[ent_name])
-            out_f.write(f"{ent_name}:{chains_str}\n")
+    if renamed_count > 0:
+        with open(f"{project_dir}/updated_input_file.txt", "w") as out_f:
+            for ent_name in sorted(max_chains_per_entity.keys()):
+                chains_str = ",".join(max_chains_per_entity[ent_name])
+                out_f.write(f"{ent_name}:{chains_str}\n")
 
-    print(f"Resolved {renamed_count} polymeric chain collision(s) across {len(file_dict)} file(s). ")
-    print(f"Updated chain mapping saved to '{project_dir}/updated_input_file.txt'")
+        print(f"Resolved {renamed_count} polymeric chain collision(s) across {len(file_dict)} file(s). ")
+        print(f"Updated chain mapping saved to '{project_dir}/updated_input_file.txt'")
+    else:
+        if os.path.exists(f"{project_dir}/updated_input_file.txt"):
+            os.remove(f"{project_dir}/updated_input_file.txt")
+        print(f"There were 0 polymeric chain collision(s). ")
 
 
     if differing_entities:
